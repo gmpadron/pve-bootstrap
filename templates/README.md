@@ -17,7 +17,7 @@ Generado por `pve-bootstrap.sh` el @@GEN_DATE@@. Todos los valores están en `VA
    mete dentro `server/answer.toml` y `server/first-boot.sh` (con tus
    certificados) y te deja `privado/iso/proxmox-auto-*.iso`.
 4. Graba la ISO en un USB (balenaEtcher), arranca el servidor desde él y elige
-   **Automated Installation**. ⚠️ Borra el disco `@@DISK@@` entero.
+   **Automated Installation**. ⚠️ Borra el disco entero: **@@DISK_TXT@@**.
 5. Espera unos **20-30 minutos**. Al terminar de instalar, el primer arranque:
    actualiza Proxmox, crea tu usuario, el token de Terraform, la VM de Defguard
    y el CT de nginx, y lo deja todo funcionando.
@@ -47,4 +47,7 @@ SSH para gestionar el servidor después.
 
 - Tus backups se pueden restaurar (la instalación borra el disco).
 - El rango DHCP del router no incluye @@PVE_IP@@, @@NGINX_IP@@ ni @@DEFGUARD_IP@@.
-- El disco `@@DISK@@` y la MAC `@@MAC@@` son los del servidor (`lsblk`, `ip link`).
+- El disco (**@@DISK_TXT@@**) y la MAC (`@@MAC@@`) son los del servidor (`lsblk`, `ip link`).
+  Con `max`/`min` el disco se elige solo al instalar, sin contar USB; se ve en pantalla 5 segundos antes de borrar.
+- Otros discos: **@@EXTRA_DISKS@@** (`all` = se borran y se añaden como `datos1`, `datos2`…; vacío = no se tocan).
+  Con `all`, el servidor muestra en pantalla qué discos va a borrar durante 15 segundos.

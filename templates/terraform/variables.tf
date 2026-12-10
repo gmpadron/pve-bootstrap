@@ -28,9 +28,10 @@ variable "admin_user" {
   default = "@@ADMIN_USER@@"
 }
 
-variable "ssh_public_key_path" {
-  type    = string
-  default = "@@SSH_PUB_PATH@@"
+variable "ssh_public_key" {
+  description = "Tu clave pública SSH (la misma que lleva la ISO)"
+  type        = string
+  default     = "@@SSH_PUB_KEY@@"
 }
 
 variable "datastore" {

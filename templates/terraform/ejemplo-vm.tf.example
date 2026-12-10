@@ -1,9 +1,5 @@
 # VM de ejemplo. Cópialo a ejemplo-vm.tf para usarlo.
 
-locals {
-  ssh_key = trimspace(file(pathexpand(var.ssh_public_key_path)))
-}
-
 resource "proxmox_virtual_environment_download_file" "debian13" {
   content_type = "import"
   datastore_id = "local"
@@ -53,7 +49,7 @@ resource "proxmox_virtual_environment_vm" "prueba" {
 
     user_account {
       username = var.admin_user
-      keys     = [local.ssh_key]
+      keys     = [var.ssh_public_key]
     }
   }
 }

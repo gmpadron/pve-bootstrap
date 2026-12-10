@@ -255,7 +255,19 @@ v_user()   { local re='^[a-z_][a-z0-9_-]{0,31}$'; VMSG="Usuario Linux: minúscul
 v_tz()     { local re='^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$'; VMSG="Zona horaria no válida (ej. Europe/Madrid o UTC)"; [[ $1 =~ $re ]]; }
 v_cidr()   { VMSG="Rango no válido (ej. 10.10.0.0/24)"; local ip="${1%/*}" p="${1#*/}"; [ "$ip" != "$1" ] && v_ip "$ip" && v_prefix "$p" || { VMSG="Rango no válido (ej. 10.10.0.0/24)"; return 1; }; }
 v_mac()    { local m; m=$(norm_mac "$1"); local re='^[0-9a-f]{12}$'; VMSG="MAC no válida (ej. 3c:ec:ef:12:34:56)"; [[ $m =~ $re ]]; }
-v_disk()   { local d="${1#/dev/}" re='^[a-z]+[a-z0-9]*$'; VMSG="Nombre de disco no válido (ej. sda, nvme0n1)"; [[ $d =~ $re ]]; }
+v_mac_auto() { [ "$1" = auto ] && return 0; v_mac "$1"; }
+v_disk()   { local d="${1#/dev/}" re='^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$'; VMSG="Nombre de disco no válido (ej. sda, nvme0n1)"; [[ $d =~ $re ]]; }
+v_sshkey() { local re='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( .*)?$'; VMSG="No parece una clave pública SSH (debe empezar por ssh-ed25519 AAAA...)"; [[ $1 =~ $re ]]; }
+# DISK: nombre (sda, nvme0n1) o max / min
+norm_disk() {
+  case "$1" in
+    max|MAX) echo max ;;
+    min|MIN) echo min ;;
+    *) printf '%s' "${1#/dev/}" ;;
+  esac
+}
+v_disk_sel() { local d; d=$(norm_disk "$1"); [ "$d" = max ] || [ "$d" = min ] && return 0; v_disk "$d" || { VMSG="Escribe un disco (sda, nvme0n1) o max / min"; return 1; }; }
+v_extra()  { VMSG="Escribe all (todos los demás discos) o déjalo vacío"; case "$1" in ''|all|ALL|no) return 0 ;; esac; return 1; }
 v_path()   { VMSG="Escribe una ruta"; [ -n "$1" ]; }
 
 # Rellena con espacios contando caracteres (no bytes), para que ñ y tildes no descuadren
@@ -326,14 +338,21 @@ sec_servidor() {
   printf '  %sServidor%s  %s2/6%s\n\n' "$B" "$N" "$D" "$N"
   ask NODE_NAME "Nombre del nodo"           "$NODE_NAME" v_label
   printf '  %s El disco se %sBORRA ENTERO%s al instalar. Míralo en el servidor con: lsblk\n' "$WARN" "$Y" "$N"
-  ask DISK      "Disco de instalación"      "$DISK"      v_disk 1 1
-  DISK="${DISK#/dev/}"
-  printf '  %s La MAC sale en el servidor con: ip link\n' "$WARN"
-  ask MAC       "MAC de la tarjeta de red"  "$MAC"       v_mac 1 1
-  [ "$MAC" != PENDIENTE ] && MAC=$(norm_mac "$MAC")
+  printf '    %smax = el disco más grande · min = el más pequeño (se elige solo al instalar, sin contar USB)%s\n' "$D" "$N"
+  ask DISK      "Disco de instalación"      "$DISK"      v_disk_sel 1 1
+  [ "$DISK" != PENDIENTE ] && DISK=$(norm_disk "$DISK")
+  printf '  %s La MAC sale en el servidor con: ip link  (auto = primera tarjeta de red)\n' "$WARN"
+  [ -z "$MAC" ] || [ "$MAC" = PENDIENTE ] && MAC="auto"
+  ask MAC       "MAC de la tarjeta de red"  "$MAC"       v_mac_auto 1
+  [ "$MAC" != auto ] && MAC=$(norm_mac "$MAC")
   ask KEYBOARD  "Teclado de la consola"     "$KEYBOARD"  v_word
   ask COUNTRY   "País (código de 2 letras)" "$COUNTRY"   v_word
   ask TIMEZONE  "Zona horaria"              "$TIMEZONE"  v_tz
+  printf '  %s Otros discos internos: all = borrarlos y añadirlos como almacenamiento (datos1, datos2...)\n' "$WARN"
+  printf '    %sno = no tocar ninguno. Nunca se toca el disco del sistema ni el pendrive.%s\n' "$D" "$N"
+  local ex="${EXTRA_DISKS:-no}"
+  ask ex        "Otros discos"              "$ex"        v_extra 1
+  case "$ex" in all|ALL) EXTRA_DISKS="all" ;; *) EXTRA_DISKS="" ;; esac
 }
 
 sec_servicios() {
@@ -376,21 +395,33 @@ sec_usuario() {
     SSH_PUB_PATH="~/.ssh/id_ed25519.pub"
     [ ! -f "$HOME/.ssh/id_ed25519.pub" ] && [ -f "$HOME/.ssh/id_rsa.pub" ] && SSH_PUB_PATH="~/.ssh/id_rsa.pub"
   fi
-  ask SSH_PUB_PATH "Clave SSH pública" "$SSH_PUB_PATH" v_path
+  ask SSH_PUB_PATH "Ruta de la clave SSH pública" "$SSH_PUB_PATH" v_path
   check_ssh_key
 }
 
 expand_path() { case "$1" in "~"/*) printf '%s' "$HOME/${1#\~/}" ;; *) printf '%s' "$1" ;; esac; }
 
 check_ssh_key() {
+  # 1. Ya viene puesta (pve-bootstrap.env o pegada antes)
+  if [ -n "$SSH_PUB_KEY" ] && [ "$SSH_PUB_KEY" != PENDIENTE ] && v_sshkey "$SSH_PUB_KEY"; then
+    printf '  %s Clave SSH: %s%s…%s\n' "$OK" "$D" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-40)" "$N"; return
+  fi
   local real; real=$(expand_path "$SSH_PUB_PATH")
   while [ ! -f "$real" ]; do
+    # 2. Agente SSH (1Password, llavero...)
+    if agent_key; then
+      printf '  %s Clave del agente SSH: %s%s…%s\n' "$OK" "$D" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-40)" "$N"; return
+    fi
     printf '  %s No existe %s\n' "$WARN" "$SSH_PUB_PATH"
-    local opts=()
+    local opts=("Pegar la clave pública|ssh-ed25519 AAAA... (de 1Password, por ejemplo)")
     [ "$HAS_SSHKEYGEN" = 1 ] && opts+=("Crear clave ahora|ssh-keygen ed25519, te pedirá una frase de paso")
     opts+=("Usar otra ruta|ya tengo una clave en otro sitio" "Dejar PENDIENTE|la pongo después a mano")
     menu "¿Qué hago?" "${opts[@]}"
     case "${opts[$MENU_RESULT]%%|*}" in
+      "Pegar la clave pública")
+        local m="$MODE"; MODE="guided"
+        ask SSH_PUB_KEY "Clave pública" "" v_sshkey
+        MODE="$m"; return ;;
       "Crear clave ahora")
         local priv="${real%.pub}"
         mkdir -p "$(dirname "$priv")" && chmod 700 "$(dirname "$priv")"
@@ -444,15 +475,15 @@ pause() { printf '\n%sPulsa Enter para volver al menú%s ' "$D" "$N"; local x; r
 
 # --- Valores por defecto -----------------------------------------------------------
 PVE_IP="192.168.1.200"; PREFIX="24"; GATEWAY=""; DNS="1.1.1.1"
-NODE_NAME="pve01"; DISK=""; MAC=""; KEYBOARD="en-us"; COUNTRY="us"; TIMEZONE="UTC"
+NODE_NAME="pve01"; DISK=""; MAC=""; EXTRA_DISKS=""; KEYBOARD="en-us"; COUNTRY="us"; TIMEZONE="UTC"
 NGINX_IP=""; DEFGUARD_IP=""; NGINX_VMID="100"; DEFGUARD_VMID="110"; DATASTORE="local-lvm"; BRIDGE="vmbr0"
 DOMAIN=""; ENROLL_SUB="enroll"; PANEL_SUB="defguard"; VPN_SUB="vpn"
 VPN_CIDR="10.10.0.0/24"; WG_PORT="51820"
 ADMIN_USER="admin"; ADMIN_EMAIL=""; SSH_PUB_PATH=""; SSH_PUB_KEY="PENDIENTE"
 
-ENV_VARS="PVE_IP PREFIX GATEWAY DNS NODE_NAME DISK MAC KEYBOARD COUNTRY TIMEZONE NGINX_IP DEFGUARD_IP
+ENV_VARS="PVE_IP PREFIX GATEWAY DNS NODE_NAME DISK EXTRA_DISKS MAC KEYBOARD COUNTRY TIMEZONE NGINX_IP DEFGUARD_IP
 NGINX_VMID DEFGUARD_VMID DATASTORE BRIDGE DOMAIN ENROLL_SUB PANEL_SUB VPN_SUB VPN_CIDR WG_PORT
-ADMIN_USER ADMIN_EMAIL SSH_PUB_PATH"
+ADMIN_USER ADMIN_EMAIL SSH_PUB_KEY SSH_PUB_PATH"
 
 # Zona horaria del sistema como valor por defecto
 detect_tz() {
@@ -465,16 +496,28 @@ detect_tz() {
   [ -n "$t" ] && v_tz "$t" && TIMEZONE="$t"
 }
 
-# Lee la clave pública de SSH_PUB_PATH sin preguntar
+# Primera clave del agente SSH (1Password, llavero de macOS...)
+agent_key() {
+  has ssh-add || return 1
+  local k; k=$(ssh-add -L 2>/dev/null | head -n 1)
+  [ -n "$k" ] && v_sshkey "$k" || return 1
+  SSH_PUB_KEY="$k"
+}
+
+# Clave pública sin preguntar: SSH_PUB_KEY > archivo SSH_PUB_PATH > agente SSH
 load_ssh_key() {
+  if [ -n "$SSH_PUB_KEY" ] && [ "$SSH_PUB_KEY" != PENDIENTE ]; then SSH_KEY_SRC="pve-bootstrap.env"; return; fi
   local real; real=$(expand_path "${SSH_PUB_PATH:-~/.ssh/id_ed25519.pub}")
-  if [ -f "$real" ]; then SSH_PUB_KEY=$(head -n 1 "$real" | tr -d '\r'); else SSH_PUB_KEY="PENDIENTE"; fi
+  if [ -f "$real" ]; then SSH_PUB_KEY=$(head -n 1 "$real" | tr -d '\r'); SSH_KEY_SRC="$SSH_PUB_PATH"
+  elif agent_key; then SSH_KEY_SRC="agente SSH"
+  else SSH_PUB_KEY="PENDIENTE"; SSH_KEY_SRC=""; fi
 }
 
 # Carga pve-bootstrap.env sin ejecutarlo: solo CLAVE=valor con claves conocidas
 load_env() {
   local f="${1:-$CFG_FILE}" line k v
   [ -f "$f" ] || return 1
+  SSH_PUB_KEY=""
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     case "$line" in ''|'#'*) continue ;; esac
@@ -510,8 +553,9 @@ DNS='$DNS'
 
 # --- Servidor (answer.toml) --------------------------------------------------
 NODE_NAME='$NODE_NAME'
-DISK='$DISK'              # ¡SE BORRA ENTERO! Míralo con: lsblk  (sda, nvme0n1...)
-MAC='$MAC'                # tarjeta de red. Míralo con: ip link
+DISK='$DISK'              # ¡SE BORRA! sda, nvme0n1... o max / min (el mayor / menor, sin USB)
+MAC='$MAC'                # tarjeta de red (ip link). auto = la primera que encuentre
+EXTRA_DISKS='$EXTRA_DISKS'    # all = borrar los demás discos y añadirlos como datos1, datos2... · vacío = no tocar
 KEYBOARD='$KEYBOARD'      # teclado de la consola: en-us, es, pt-br, de...
 COUNTRY='$COUNTRY'        # código de país de 2 letras
 TIMEZONE='$TIMEZONE'
@@ -537,6 +581,8 @@ WG_PORT='$WG_PORT'
 # --- Usuario -----------------------------------------------------------------
 ADMIN_USER='$ADMIN_USER'
 ADMIN_EMAIL='$ADMIN_EMAIL'
+# Clave pública SSH. Si está vacía se lee de SSH_PUB_PATH o, si no existe, del agente SSH (1Password)
+SSH_PUB_KEY='$SSH_PUB_KEY'
 SSH_PUB_PATH='$SSH_PUB_PATH'
 EOF
 }
@@ -547,7 +593,8 @@ validate_all() {
   [ -z "$GATEWAY" ]     && GATEWAY="$(first3 "$PVE_IP").1"
   [ -z "$NGINX_IP" ]    && NGINX_IP="$(first3 "$PVE_IP").201"
   [ -z "$DEFGUARD_IP" ] && DEFGUARD_IP="$(first3 "$PVE_IP").202"
-  if [ -z "$SSH_PUB_PATH" ]; then SSH_PUB_PATH="~/.ssh/id_ed25519.pub"; load_ssh_key; fi
+  [ -z "$SSH_PUB_PATH" ] && SSH_PUB_PATH="~/.ssh/id_ed25519.pub"
+  { [ -n "$SSH_PUB_KEY" ] && [ "$SSH_PUB_KEY" != PENDIENTE ]; } || load_ssh_key
   _chk() {
     local var="$1" fn="$2" opt="${3:-0}" val="${!1}"
     if [ -z "$val" ] || [ "$val" = PENDIENTE ]; then
@@ -562,17 +609,36 @@ validate_all() {
     "$fn" "$val" || { printf '  %s %s=%s → %s\n' "$KO" "$var" "$val" "$VMSG"; ERRS=1; }
   }
   _chk PVE_IP v_ip; _chk PREFIX v_prefix; _chk GATEWAY v_ip; _chk DNS v_ip
-  _chk NODE_NAME v_label; _chk DISK v_disk 1; _chk MAC v_mac 1
+  { [ -z "$MAC" ] || [ "$MAC" = PENDIENTE ]; } && MAC="auto"
+  _chk NODE_NAME v_label; _chk DISK v_disk_sel 1; _chk MAC v_mac_auto
+  [ "$MAC" = auto ] && printf '  %s MAC automática: se usará la primera tarjeta de red del servidor\n' "$WARN"
   _chk KEYBOARD v_word; _chk COUNTRY v_word; _chk TIMEZONE v_tz
+  if v_extra "$EXTRA_DISKS"; then
+    case "$EXTRA_DISKS" in all|ALL) EXTRA_DISKS="all"
+      printf '  %s EXTRA_DISKS=all: se BORRARÁN los demás discos internos y se añadirán como almacenamiento\n' "$WARN" ;;
+      *) EXTRA_DISKS="" ;; esac
+  else
+    printf '  %s EXTRA_DISKS=%s → %s\n' "$KO" "$EXTRA_DISKS" "$VMSG"; ERRS=1
+  fi
   _chk NGINX_IP v_ip; _chk DEFGUARD_IP v_ip; _chk NGINX_VMID v_vmid; _chk DEFGUARD_VMID v_vmid
   _chk DATASTORE v_word; _chk BRIDGE v_word
   _chk DOMAIN v_domain 1; _chk ENROLL_SUB v_label; _chk PANEL_SUB v_label; _chk VPN_SUB v_label
   _chk VPN_CIDR v_cidr; _chk WG_PORT v_port
-  _chk ADMIN_USER v_user; _chk ADMIN_EMAIL v_email 1; _chk SSH_PUB_PATH v_path
-  [ "$SSH_PUB_KEY" = PENDIENTE ] && printf '  %s No encuentro la clave %s (queda PENDIENTE)\n' "$WARN" "$SSH_PUB_PATH"
+  _chk ADMIN_USER v_user; _chk ADMIN_EMAIL v_email 1
+  if [ "$SSH_PUB_KEY" = PENDIENTE ]; then
+    printf '  %s Sin clave SSH: ni SSH_PUB_KEY, ni %s, ni agente SSH (queda PENDIENTE)\n' "$WARN" "$SSH_PUB_PATH"
+  elif v_sshkey "$SSH_PUB_KEY"; then
+    printf '  %s Clave SSH desde %s\n' "$OK" "$SSH_KEY_SRC"
+  else
+    printf '  %s SSH_PUB_KEY → %s\n' "$KO" "$VMSG"; ERRS=1
+  fi
   [ "$ERRS" = 1 ] && return 1
-  DISK="${DISK#/dev/}"
-  [ "$MAC" != PENDIENTE ] && MAC=$(norm_mac "$MAC")
+  [ "$DISK" != PENDIENTE ] && DISK=$(norm_disk "$DISK")
+  case "$DISK" in
+    max) printf '  %s Disco automático: el MAYOR del servidor (sin contar USB), se elige al instalar\n' "$WARN" ;;
+    min) printf '  %s Disco automático: el MENOR del servidor (sin contar USB), se elige al instalar\n' "$WARN" ;;
+  esac
+  [ "$MAC" != auto ] && MAC=$(norm_mac "$MAC")
   VPN_CIDR="$(net_of "${VPN_CIDR%/*}" "${VPN_CIDR#*/}")/${VPN_CIDR#*/}"
   derive
   cross_check
@@ -609,6 +675,14 @@ derive() {
   local d="$DOMAIN"
   ENROLL_DOMAIN="$ENROLL_SUB.$d"; PANEL_DOMAIN="$PANEL_SUB.$d"; VPN_DOMAIN="$VPN_SUB.$d"
   LAN_CIDR="$(net_of "$PVE_IP" "$PREFIX")/$PREFIX"
+  # answer.toml: con "auto" el filtro queda en "*" y Proxmox usa la primera tarjeta que coincide
+  if [ "$MAC" = auto ] || [ -z "$MAC" ]; then MAC_FILTER=""; else MAC_FILTER="$MAC"; fi
+  # answer.toml: con max/min va un marcador que elegir-disco.sh cambia por el disco real al instalar
+  case "$DISK" in
+    max) DISK_ANSWER="PVEBOOTSTRAP-MAX"; DISK_TXT="el mayor (automático)" ;;
+    min) DISK_ANSWER="PVEBOOTSTRAP-MIN"; DISK_TXT="el menor (automático)" ;;
+    *)   DISK_ANSWER="$DISK"; DISK_TXT="$DISK" ;;
+  esac
   GEN_DATE=$(date '+%Y-%m-%d %H:%M')
 }
 
@@ -620,7 +694,8 @@ summary() {
   printf '  %sred%s\n' "$D" "$N"
   row "IP del host" "$PVE_IP/$PREFIX"; row "Gateway" "$GATEWAY"; row "DNS" "$DNS"
   printf '  %sservidor%s\n' "$D" "$N"
-  row "Nodo" "$NODE_NAME"; row "Disco (se borra)" "$DISK"; row "MAC" "$MAC"
+  row "Nodo" "$NODE_NAME"; row "Disco (se borra)" "${DISK_TXT:-$DISK}"; row "MAC" "$MAC"
+  row "Otros discos" "$( [ "$EXTRA_DISKS" = all ] && echo 'todos: borrar y añadir (datos1, datos2...)' || echo 'no tocar')"
   row "Teclado / país" "$KEYBOARD / $COUNTRY"; row "Zona horaria" "$TIMEZONE"
   printf '  %sservicios%s\n' "$D" "$N"
   row "nginx" "CT $NGINX_VMID · $NGINX_IP"; row "Defguard" "VM $DEFGUARD_VMID · $DEFGUARD_IP"
@@ -631,14 +706,14 @@ summary() {
   row "Rango" "$VPN_CIDR"; row "Puerto UDP" "$WG_PORT"
   printf '  %susuario%s\n' "$D" "$N"
   row "Usuario" "$ADMIN_USER"; row "Email" "$ADMIN_EMAIL"
-  if [ "$SSH_PUB_KEY" = PENDIENTE ]; then row "Clave SSH" "PENDIENTE"; else row "Clave SSH" "$SSH_PUB_PATH"; fi
+  if [ "$SSH_PUB_KEY" = PENDIENTE ]; then row "Clave SSH" "PENDIENTE"; else row "Clave SSH" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-32)…"; fi
   echo
   cross_check
   [ "$ISSUES" = 1 ] && printf '  %s Corrige lo marcado con "Editar una sección"\n\n' "$WARN"
 }
 
 # --- Plantillas ----------------------------------------------------------------------
-PH_VARS="PVE_IP PREFIX GATEWAY DNS LAN_CIDR NODE_NAME DOMAIN DISK MAC KEYBOARD COUNTRY TIMEZONE
+PH_VARS="PVE_IP PREFIX GATEWAY DNS LAN_CIDR NODE_NAME DOMAIN DISK DISK_ANSWER DISK_TXT EXTRA_DISKS MAC MAC_FILTER KEYBOARD COUNTRY TIMEZONE
 NGINX_IP DEFGUARD_IP NGINX_VMID DEFGUARD_VMID DATASTORE BRIDGE ENROLL_DOMAIN PANEL_DOMAIN VPN_DOMAIN
 VPN_CIDR WG_PORT ADMIN_USER ADMIN_EMAIL SSH_PUB_PATH SSH_PUB_KEY GEN_DATE"
 
@@ -678,8 +753,9 @@ GATEWAY|IP del router|answer.toml, first-boot|Guardar
 DNS|Servidor DNS|answer.toml, first-boot|Guardar
 LAN_CIDR|Red local (calculada)|nginx (panel solo LAN)|Guardar
 NODE_NAME|Nombre del nodo|answer.toml, terraform|Guardar
-DISK|Disco donde se instala (SE BORRA)|answer.toml|Comprobar con lsblk antes de instalar
-MAC|MAC de la tarjeta de red|answer.toml|Comprobar con ip link
+DISK|Disco donde se instala (SE BORRA): nombre o max/min|answer.toml, elegir-disco.sh|Con max/min se elige al instalar; con nombre, compruébalo con lsblk
+EXTRA_DISKS|Otros discos internos: all = borrar y añadir como datos1, datos2... · vacío = no tocar|first-boot|Comprueba que no tienen nada que quieras conservar
+MAC|MAC de la tarjeta de red (auto = la primera)|answer.toml|Con varias tarjetas, mejor ponerla (ip link)
 KEYBOARD|Teclado de la consola|answer.toml|Guardar
 COUNTRY|País|answer.toml|Guardar
 TIMEZONE|Zona horaria|answer.toml|Guardar
@@ -697,8 +773,8 @@ VPN_CIDR|Rango de la VPN|nginx, asistente de Defguard|Guardar
 WG_PORT|Puerto UDP de WireGuard|cloud-init de Defguard|Abrirlo en el router
 ADMIN_USER|Usuario no-root|first-boot, cloud-init, ansible|Guardar
 ADMIN_EMAIL|Email del admin|answer.toml|Guardar
-SSH_PUB_PATH|Ruta de tu clave pública|terraform|Guardar
-SSH_PUB_KEY|Clave pública SSH|answer.toml, first-boot, cloud-init|Guardar (la privada nunca)
+SSH_PUB_PATH|Ruta de tu clave pública (si SSH_PUB_KEY está vacía)|lectura de la clave|Guardar
+SSH_PUB_KEY|Clave pública SSH|answer.toml, first-boot, cloud-init, terraform|Guardar (la privada nunca)
 EOF
     printf '\n## Secretos (no están aquí)\n\n| Secreto | Dónde aparece |\n|---|---|\n'
     printf '| Contraseña de root | La eliges al crear la ISO (`privado/datos/ROOT-PASSWORD.txt` si la genera el script) |\n'
@@ -747,7 +823,7 @@ generate_repo() {
   rm -rf "$tmp"; TMPDIR_HL=""
 
   local pend="" i
-  for i in DISK MAC DOMAIN ADMIN_EMAIL SSH_PUB_KEY; do [ "${!i}" = PENDIENTE ] && pend="$pend $i"; done
+  for i in DISK DOMAIN ADMIN_EMAIL SSH_PUB_KEY; do [ "${!i}" = PENDIENTE ] && pend="$pend $i"; done
   [ -n "$pend" ] && printf '\n  %s PENDIENTE:%s  %s(hacen falta para crear la ISO)%s\n' "$WARN" "$pend" "$D" "$N"
   printf '\n  %sSiguiente:%s copia tus certificados a %sinfra/privado/certs/%s y elige %sCrear la ISO%s.\n' \
     "$B" "$N" "$B" "$N" "$B" "$N"
@@ -839,7 +915,27 @@ rm -f build/rootpw.txt
 case "$H" in "\$6\$"*) ;; *) echo "No se pudo calcular el hash de root"; exit 1 ;; esac
 sed -i "s|@@ROOT_HASH@@|$H|" build/answer.toml
 proxmox-auto-install-assistant validate-answer build/answer.toml
-proxmox-auto-install-assistant prepare-iso "$SRC_ISO" --fetch-from iso --answer-file build/answer.toml --on-first-boot build/first-boot.sh'
+proxmox-auto-install-assistant prepare-iso "$SRC_ISO" --fetch-from iso --answer-file build/answer.toml --on-first-boot build/first-boot.sh
+if [ -n "${DISK_MODE:-}" ]; then
+  echo "Metiendo elegir-disco.sh en el instalador (disco: $DISK_MODE)..."
+  command -v unsquashfs >/dev/null 2>&1 || apt-get install -y -qq squashfs-tools >/dev/null
+  OUT=$(ls -t ./*-auto-from-iso.iso | head -1)
+  T=$(mktemp -d)
+  xorriso -osirrox on -indev "$OUT" -extract /pve-installer.squashfs "$T/inst.sqfs" >/dev/null 2>&1 \
+    || { echo "ERROR: esta ISO no tiene /pve-installer.squashfs (¿versión nueva de Proxmox?). Usa un nombre de disco en DISK."; exit 1; }
+  unsquashfs -q -d "$T/root" "$T/inst.sqfs" >/dev/null
+  F="$T/root/usr/bin/proxmox-fetch-answer"
+  [ -x "$F" ] || { echo "ERROR: no encuentro proxmox-fetch-answer en el instalador. Usa un nombre de disco en DISK."; exit 1; }
+  mv "$F" "$F.real"
+  cp build/elegir-disco.sh "$F"; chmod 755 "$F"
+  COMP=$(unsquashfs -s "$T/inst.sqfs" | awk "/^Compression/ {print \$2; exit}")
+  mksquashfs "$T/root" "$T/new.sqfs" -comp "${COMP:-zstd}" -noappend -quiet
+  xorriso -indev "$OUT" -outdev "$OUT.new" -boot_image any replay -update "$T/new.sqfs" /pve-installer.squashfs >/dev/null 2>&1 \
+    || { echo "ERROR: no pude reempaquetar la ISO"; exit 1; }
+  mv -f "$OUT.new" "$OUT"
+  rm -rf "$T"
+  echo "elegir-disco.sh instalado"
+fi'
 
 b64() { base64 < "$1" | tr -d '\n\r'; }
 
@@ -853,7 +949,7 @@ do_iso() {
 
   # 1. datos obligatorios
   local miss="" v
-  for v in DISK MAC DOMAIN ADMIN_EMAIL SSH_PUB_KEY; do [ "${!v}" = PENDIENTE ] || [ -z "${!v}" ] && miss="$miss $v"; done
+  for v in DISK DOMAIN ADMIN_EMAIL SSH_PUB_KEY; do [ "${!v}" = PENDIENTE ] || [ -z "${!v}" ] && miss="$miss $v"; done
   if [ -n "$miss" ]; then
     printf '  %s Faltan datos:%s\n    %sVuelve a Configurar y rellénalos.%s\n' "$KO" "$miss" "$D" "$N"; pause; return
   fi
@@ -944,6 +1040,8 @@ do_iso() {
   local build="$PRIV/iso/build"
   rm -rf "$build"; mkdir -p "$build"; chmod 700 "$build"
   cp "$HL_DIR/server/answer.toml" "$build/answer.toml"
+  local disk_mode=""
+  case "$DISK" in max|min) disk_mode="$DISK"; cp "$HL_DIR/server/elegir-disco.sh" "$build/elegir-disco.sh" ;; esac
   ( umask 077; printf '%s' "$rootpw" > "$build/rootpw.txt" )
   {
     printf "EMBED_NGINX='%s'\n" "$(b64 "$HL_DIR/server/nginx-defguard.conf")"
@@ -966,12 +1064,15 @@ do_iso() {
   printf '  %sCreando la ISO (puede tardar unos minutos)...%s\n' "$D" "$N"
   local rc=0
   if [ "$builder" = local ]; then
-    ( export WORK="$PRIV/iso" SRC_ISO="$iso"; bash -c "$ISO_BUILD_SCRIPT" ) || rc=$?
+    if [ -n "$disk_mode" ] && [ "$(id -u)" != 0 ]; then
+      printf '  %s Con DISK=max/min hay que crear la ISO como root (o con Docker)\n' "$KO"; rm -rf "$build"; pause; return
+    fi
+    ( export WORK="$PRIV/iso" SRC_ISO="$iso" DISK_MODE="$disk_mode"; bash -c "$ISO_BUILD_SCRIPT" ) || rc=$?
   else
     local mnt="$PRIV/iso"
     [ "$OS_KIND" = win ] && mnt=$(to_win "$PRIV/iso")
     MSYS_NO_PATHCONV=1 docker run --rm --platform linux/amd64 \
-      -e WORK=/work -e SRC_ISO="$iso" -v "$mnt:/work" debian:trixie \
+      -e WORK=/work -e SRC_ISO="$iso" -e DISK_MODE="$disk_mode" -v "$mnt:/work" debian:trixie \
       bash -c "$ISO_BUILD_SCRIPT" || rc=$?
   fi
   rm -f "$build/rootpw.txt"
@@ -998,7 +1099,7 @@ do_iso() {
   printf '\n  %sSiguientes pasos%s\n' "$B" "$N"
   printf '  1. Grábala en un USB con balenaEtcher\n'
   printf '  2. Arranca el servidor desde el USB → %sAutomated Installation%s\n' "$B" "$N"
-  printf '     %s¡Borra el disco %s!%s\n' "$Y" "$DISK" "$N"
+  printf '     %s¡Borra el disco: %s!%s\n' "$Y" "$DISK_TXT" "$N"
   printf '  3. Espera 20-30 min y elige %sTraer datos del servidor%s\n' "$B" "$N"
   pause
 }
@@ -1060,22 +1161,24 @@ add_ssh_config() {
   local cfg="$HOME/.ssh/config" mark="# >>> pve-bootstrap >>>"
   if [ -f "$cfg" ] && grep -q "$mark" "$cfg"; then printf '  %s Accesos ya en ~/.ssh/config\n' "$OK"; return; fi
   mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
-  local key="${SSH_PUB_PATH%.pub}"
+  local key="${SSH_PUB_PATH%.pub}" idl=""
+  # Con 1Password u otro agente no hay clave privada en disco: no pongo IdentityFile
+  [ -f "$(expand_path "$key")" ] && idl="  IdentityFile $key"
   cat >> "$cfg" <<EOF
 
 $mark
 Host pve
   HostName $PVE_IP
   User root
-  IdentityFile $key
+$idl
 Host nginx
   HostName $NGINX_IP
   User root
-  IdentityFile $key
+$idl
 Host defguard
   HostName $DEFGUARD_IP
   User $ADMIN_USER
-  IdentityFile $key
+$idl
 # <<< pve-bootstrap <<<
 EOF
   chmod 600 "$cfg"
@@ -1089,7 +1192,8 @@ do_prep_pc() {
   local t=0 a=0 k=0 d=0 s=0
   has terraform && t=1; has ansible && a=1
   if has docker && docker info >/dev/null 2>&1; then d=1; fi
-  [ -f "$(expand_path "${SSH_PUB_PATH:-~/.ssh/id_ed25519.pub}")" ] && k=1
+  { [ -n "$SSH_PUB_KEY" ] && [ "$SSH_PUB_KEY" != PENDIENTE ]; } || load_ssh_key
+  [ "$SSH_PUB_KEY" != PENDIENTE ] && k=1
   grep -q "# >>> pve-bootstrap >>>" "$HOME/.ssh/config" 2>/dev/null && s=1
   mark "Terraform" "$t" "no instalado"
   mark "Ansible" "$a" "no instalado"

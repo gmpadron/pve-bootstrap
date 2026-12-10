@@ -32,6 +32,7 @@ PANEL_DOMAIN='@@PANEL_DOMAIN@@'
 VPN_DOMAIN='@@VPN_DOMAIN@@'
 VPN_CIDR='@@VPN_CIDR@@'
 WG_PORT='@@WG_PORT@@'
+EXTRA_DISKS='@@EXTRA_DISKS@@'
 ADMIN_USER='@@ADMIN_USER@@'
 SSH_PUB_KEY='@@SSH_PUB_KEY@@'
 
@@ -195,6 +196,57 @@ if wget -q -O "$IMG" https://cloud.debian.org/images/cloud/trixie/latest/debian-
   ok "Imagen cloud de Debian 13"
 else
   fail "Descargar imagen cloud de Debian 13"
+fi
+
+# --- 5b. Otros discos internos (EXTRA_DISKS=all) --------------------------------------
+if [ "$EXTRA_DISKS" = all ]; then
+  step "Otros discos internos"
+  # Discos del sistema: los que tienen los volúmenes LVM de Proxmox
+  sysd=""
+  for pv in $(pvs --noheadings -o pv_name 2>/dev/null); do
+    p=$(lsblk -ndo PKNAME "$pv" 2>/dev/null)
+    sysd="$sysd ${p:-$(basename "$pv")}"
+  done
+  cand=""
+  for dpath in /sys/block/*; do
+    n="${dpath##*/}"
+    case "$n" in loop*|ram*|sr*|zram*|dm-*|md*|fd*|nbd*|mmcblk*boot*|mmcblk*rpmb) continue ;; esac
+    case " $sysd " in *" $n "*) continue ;; esac                         # disco del sistema
+    [ "$(cat "$dpath/removable" 2>/dev/null)" = 1 ] && continue            # extraíble
+    case "$(readlink -f "$dpath")" in */usb*) continue ;; esac             # USB (el pendrive)
+    lsblk -nro MOUNTPOINT "/dev/$n" 2>/dev/null | grep -q . && continue  # algo montado
+    [ "$(cat "$dpath/size" 2>/dev/null || echo 0)" -gt 2097152 ] || continue  # menos de 1 GiB
+    cand="$cand $n"
+  done
+  if [ -z "$cand" ]; then
+    ok "No hay otros discos internos que formatear"
+  else
+    msg="pve-bootstrap: se van a BORRAR estos discos:$cand  (apaga el servidor para cancelar)"
+    echo "$msg"
+    for t in 15 10 5; do printf '\n%s [%s s]\n' "$msg" "$t" > /dev/console 2>/dev/null; sleep 5; done
+    i=0
+    for n in $cand; do
+      i=$((i + 1)); name="datos$i"; dev="/dev/$n"
+      case "$n" in nvme*|mmcblk*) part="${dev}p1" ;; *) part="${dev}1" ;; esac
+      gib=$(( $(cat "/sys/block/$n/size") * 512 / 1073741824 ))
+      if wipefs -af "$dev"* >/dev/null 2>&1 && sgdisk -Z "$dev" >/dev/null 2>&1 \
+         && sgdisk -n1:0:0 -t1:8300 -c1:"$name" "$dev" >/dev/null && partprobe "$dev" && udevadm settle \
+         && mkfs.ext4 -q -F -L "$name" "$part"; then
+        uuid=$(blkid -s UUID -o value "$part")
+        mkdir -p "/mnt/$name"
+        echo "UUID=$uuid /mnt/$name ext4 defaults,nofail 0 2" >> /etc/fstab
+        systemctl daemon-reload
+        if mount "/mnt/$name" && pvesm add dir "$name" --path "/mnt/$name" \
+             --content images,rootdir,iso,vztmpl,backup,snippets --is_mountpoint yes; then
+          ok "Disco $n ($gib GiB) → almacenamiento $name (/mnt/$name)"
+        else
+          fail "Montar o añadir $n como $name"
+        fi
+      else
+        fail "Formatear el disco $n"
+      fi
+    done
+  fi
 fi
 
 # --- 6. VM de Defguard ----------------------------------------------------------------

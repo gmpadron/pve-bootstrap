@@ -15,12 +15,14 @@ source = "from-answer"
 cidr = "@@PVE_IP@@/@@PREFIX@@"
 gateway = "@@GATEWAY@@"
 dns = "@@DNS@@"
-filter.ID_NET_NAME_MAC = "*@@MAC@@"
+# MAC de la tarjeta de red. "*" = la primera que encuentre el instalador
+filter.ID_NET_NAME_MAC = "*@@MAC_FILTER@@"
 
 [disk-setup]
 filesystem = "ext4"
-# ¡ESTE DISCO SE BORRA ENTERO!
-disk-list = ["@@DISK@@"]
+# ¡ESTE DISCO SE BORRA ENTERO!  (@@DISK_TXT@@)
+# PVEBOOTSTRAP-MAX / -MIN = lo cambia elegir-disco.sh por el disco real al instalar
+disk-list = ["@@DISK_ANSWER@@"]
 
 # Ejecuta server/first-boot.sh al terminar de instalar, con el sistema ya arrancado
 [first-boot]
