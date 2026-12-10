@@ -1,0 +1,17 @@
+# Carpeta privada (certificados, ISOs, contraseñas, datos del servidor)
+privado/*
+!privado/.gitignore
+!privado/README.md
+
+# Terraform
+terraform/.terraform/
+terraform/.terraform.lock.hcl
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfvars
+
+# Por si acaso
+*.iso
+*.pem
+*.key
+INSTALACION-DATOS.md

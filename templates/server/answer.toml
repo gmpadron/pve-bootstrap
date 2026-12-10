@@ -1,0 +1,28 @@
+# Instalación automática de Proxmox VE 9 — generado por pve-bootstrap.sh
+# El hash de root (@@ROOT_HASH@@) se rellena al crear la ISO; no lo toques aquí.
+
+[global]
+keyboard = "@@KEYBOARD@@"
+country = "@@COUNTRY@@"
+fqdn = "@@NODE_NAME@@.@@DOMAIN@@"
+mailto = "@@ADMIN_EMAIL@@"
+timezone = "@@TIMEZONE@@"
+root-password-hashed = "@@ROOT_HASH@@"
+root-ssh-keys = ["@@SSH_PUB_KEY@@"]
+
+[network]
+source = "from-answer"
+cidr = "@@PVE_IP@@/@@PREFIX@@"
+gateway = "@@GATEWAY@@"
+dns = "@@DNS@@"
+filter.ID_NET_NAME_MAC = "*@@MAC@@"
+
+[disk-setup]
+filesystem = "ext4"
+# ¡ESTE DISCO SE BORRA ENTERO!
+disk-list = ["@@DISK@@"]
+
+# Ejecuta server/first-boot.sh al terminar de instalar, con el sistema ya arrancado
+[first-boot]
+source = "from-iso"
+ordering = "fully-up"

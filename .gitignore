@@ -1,0 +1,14 @@
+# Tu configuración real (usa pve-bootstrap.env.example como plantilla)
+pve-bootstrap.env
+
+# Lo que genera el script
+infra/
+infra-*.zip
+infra-*.tar.gz
+
+# Por si acaso O.o
+*.iso
+*.pem
+*.key
+INSTALACION-DATOS.md
+.DS_Store

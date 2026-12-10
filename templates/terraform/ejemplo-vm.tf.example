@@ -1,0 +1,59 @@
+# VM de ejemplo. Cópialo a ejemplo-vm.tf para usarlo.
+
+locals {
+  ssh_key = trimspace(file(pathexpand(var.ssh_public_key_path)))
+}
+
+resource "proxmox_virtual_environment_download_file" "debian13" {
+  content_type = "import"
+  datastore_id = "local"
+  node_name    = var.node_name
+  url          = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
+  file_name    = "debian-13-genericcloud-amd64-tf.qcow2"
+}
+
+resource "proxmox_virtual_environment_vm" "prueba" {
+  name      = "prueba"
+  node_name = var.node_name
+  vm_id     = 200
+
+  cpu {
+    cores = 1
+  }
+
+  memory {
+    dedicated = 1024
+  }
+
+  disk {
+    datastore_id = var.datastore
+    import_from  = proxmox_virtual_environment_download_file.debian13.id
+    interface    = "scsi0"
+    size         = 10
+  }
+
+  network_device {
+    bridge = var.bridge
+  }
+
+  serial_device {}
+
+  initialization {
+    datastore_id = var.datastore
+
+    dns {
+      servers = [var.dns_server]
+    }
+
+    ip_config {
+      ipv4 {
+        address = "dhcp" # o "10.0.0.x/${var.prefix}" con gateway = var.lan_gateway
+      }
+    }
+
+    user_account {
+      username = var.admin_user
+      keys     = [local.ssh_key]
+    }
+  }
+}

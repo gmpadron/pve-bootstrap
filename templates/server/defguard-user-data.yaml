@@ -1,0 +1,91 @@
+#cloud-config
+# VM de Defguard — generado por pve-bootstrap.sh
+# @@ADMIN_PW@@ y @@DB_PW@@ los rellena first-boot.sh con contraseñas aleatorias.
+hostname: defguard
+manage_etc_hosts: true
+
+users:
+  - name: @@ADMIN_USER@@
+    groups: [sudo, adm]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: false
+    ssh_authorized_keys:
+      - "@@SSH_PUB_KEY@@"
+
+chpasswd:
+  expire: false
+  users:
+    - name: @@ADMIN_USER@@
+      password: "@@ADMIN_PW@@"
+      type: text
+ssh_pwauth: false
+
+package_update: true
+packages:
+  - qemu-guest-agent
+  - curl
+  - ca-certificates
+
+write_files:
+  - path: /etc/sysctl.d/99-defguard.conf
+    content: |
+      net.ipv4.ip_forward = 1
+  - path: /opt/defguard/.env
+    permissions: "0600"
+    content: |
+      DB_PASSWORD=@@DB_PW@@
+      WG_PORT=@@WG_PORT@@
+  - path: /opt/defguard/compose.yaml
+    content: |
+      # Basado en la guía oficial de Docker Compose de Defguard.
+      # Para producción, fija versiones en vez de "latest".
+      services:
+        core:
+          image: ghcr.io/defguard/defguard:latest
+          restart: unless-stopped
+          environment:
+            DEFGUARD_DB_HOST: db
+            DEFGUARD_DB_PORT: 5432
+            DEFGUARD_DB_USER: defguard
+            DEFGUARD_DB_PASSWORD: ${DB_PASSWORD}
+            DEFGUARD_DB_NAME: defguard
+          ports:
+            - "8000:8000"
+          depends_on:
+            - db
+        db:
+          image: postgres:18-alpine
+          restart: unless-stopped
+          environment:
+            POSTGRES_DB: defguard
+            POSTGRES_USER: defguard
+            POSTGRES_PASSWORD: ${DB_PASSWORD}
+          volumes:
+            - ./.volumes/db:/var/lib/postgresql
+        edge:
+          image: ghcr.io/defguard/defguard-proxy:latest
+          restart: unless-stopped
+          volumes:
+            - ./.volumes/certs/edge:/etc/defguard/certs
+          ports:
+            - "8080:8080"
+        gateway:
+          image: ghcr.io/defguard/gateway:latest
+          restart: unless-stopped
+          cap_add:
+            - NET_ADMIN
+          environment:
+            DEFGUARD_STATS_PERIOD: 10
+            HEALTH_PORT: 55003
+          volumes:
+            - ./.volumes/certs/gateway:/etc/defguard/certs
+          ports:
+            - "${WG_PORT}:${WG_PORT}/udp"
+
+runcmd:
+  - [systemctl, enable, --now, qemu-guest-agent]
+  - [sysctl, --system]
+  - sh -c "curl -fsSL https://get.docker.com | sh"
+  - [usermod, -aG, docker, @@ADMIN_USER@@]
+  - sh -c "cd /opt/defguard && docker compose up -d"

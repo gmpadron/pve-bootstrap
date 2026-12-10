@@ -1,0 +1,24 @@
+# Cambia los certificados de nginx por los de privado/certs/
+#   ansible-playbook playbooks/update-certs.yml
+- name: Actualizar certificados de nginx
+  hosts: nginx
+  vars:
+    certs_dir: "{{ playbook_dir }}/../../privado/certs"
+  tasks:
+    - name: Copiar certificado
+      ansible.builtin.copy:
+        src: "{{ certs_dir }}/fullchain.pem"
+        dest: /etc/nginx/ssl/fullchain.pem
+        mode: "0644"
+      notify: Recargar nginx
+
+    - name: Copiar clave privada
+      ansible.builtin.copy:
+        src: "{{ certs_dir }}/privkey.pem"
+        dest: /etc/nginx/ssl/privkey.pem
+        mode: "0600"
+      notify: Recargar nginx
+
+  handlers:
+    - name: Recargar nginx
+      ansible.builtin.shell: nginx -t && systemctl reload nginx

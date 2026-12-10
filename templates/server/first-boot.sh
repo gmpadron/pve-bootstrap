@@ -1,0 +1,283 @@
+#!/bin/bash
+# =============================================================================
+#  first-boot.sh — se ejecuta UNA vez, solo, al terminar de instalar Proxmox.
+#  Generado por pve-bootstrap.sh. Puedes leerlo o editarlo antes de crear la ISO.
+#
+#  Log:        /var/log/pve-bootstrap.log
+#  Resultado:  /root/INSTALACION-DATOS.md  (contraseñas, token y estado)
+# =============================================================================
+set -u
+export DEBIAN_FRONTEND=noninteractive
+LOG=/var/log/pve-bootstrap.log
+exec >>"$LOG" 2>&1
+DATOS=/root/INSTALACION-DATOS.md
+WORK=/root/pve-bootstrap
+mkdir -p "$WORK" && chmod 700 "$WORK"
+
+# --- Configuración -----------------------------------------------------------
+NODE_NAME='@@NODE_NAME@@'
+PVE_IP='@@PVE_IP@@'
+PREFIX='@@PREFIX@@'
+GATEWAY='@@GATEWAY@@'
+DNS='@@DNS@@'
+LAN_CIDR='@@LAN_CIDR@@'
+NGINX_IP='@@NGINX_IP@@'
+NGINX_VMID='@@NGINX_VMID@@'
+DEFGUARD_IP='@@DEFGUARD_IP@@'
+DEFGUARD_VMID='@@DEFGUARD_VMID@@'
+DATASTORE='@@DATASTORE@@'
+BRIDGE='@@BRIDGE@@'
+ENROLL_DOMAIN='@@ENROLL_DOMAIN@@'
+PANEL_DOMAIN='@@PANEL_DOMAIN@@'
+VPN_DOMAIN='@@VPN_DOMAIN@@'
+VPN_CIDR='@@VPN_CIDR@@'
+WG_PORT='@@WG_PORT@@'
+ADMIN_USER='@@ADMIN_USER@@'
+SSH_PUB_KEY='@@SSH_PUB_KEY@@'
+
+# --- Archivos incrustados (pve-bootstrap.sh los añade aquí al crear la ISO) ---
+EMBED_NGINX=''
+EMBED_USERDATA=''
+EMBED_FULLCHAIN=''
+EMBED_PRIVKEY=''
+# @@EMBED@@
+
+# --- Utilidades --------------------------------------------------------------
+ROWS=""
+FAILED=0
+ok()   { echo "[OK] $1";    ROWS="$ROWS| ✓ | $1 |"$'\n'; }
+fail() { echo "[FALLO] $1"; ROWS="$ROWS| ✗ | $1 |"$'\n'; FAILED=1; }
+step() { echo; echo "==> $(date '+%H:%M:%S') $1"; }
+gen_pw() { tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
+unb64() { printf '%s' "$1" | base64 -d > "$2"; }
+
+ADMIN_PW=$(gen_pw 20)
+CT_ROOT_PW=$(gen_pw 20)
+DB_PW=$(gen_pw 32)
+TOKEN="(no se pudo crear)"
+CERT_MODE="tus certificados"
+
+write_datos() {
+  local estado="Todo correcto"
+  [ "$FAILED" = 1 ] && estado="Hubo fallos: mira la tabla y el log"
+  ( umask 077
+  cat > "$DATOS" <<EOF
+# Datos de la instalación
+
+Generado el $(date '+%Y-%m-%d %H:%M') por first-boot.sh. **Estado: $estado.**
+
+> Llévate este archivo y bórralo del servidor. Desde tu ordenador:
+> \`bash pve-bootstrap.sh\` → opción **Traer datos del servidor**, o a mano:
+>
+>     scp root@$PVE_IP:/root/INSTALACION-DATOS.md privado/datos/
+>     ssh root@$PVE_IP shred -u /root/INSTALACION-DATOS.md
+
+## Estado
+
+| | Paso |
+|---|---|
+$ROWS
+## Accesos
+
+| Qué | Usuario | Contraseña / token |
+|---|---|---|
+| Proxmox web https://$PVE_IP:8006 | root (Linux PAM) | la que elegiste al crear la ISO |
+| Proxmox web | $ADMIN_USER (Linux PAM) | \`$ADMIN_PW\` |
+| SSH al host | root o $ADMIN_USER | solo con tu clave SSH |
+| CT $NGINX_VMID nginx (consola) | root | \`$CT_ROOT_PW\` |
+| VM $DEFGUARD_VMID Defguard (consola) | $ADMIN_USER | \`$ADMIN_PW\` (SSH solo con clave) |
+| PostgreSQL de Defguard | defguard | \`$DB_PW\` |
+
+Token de Terraform: \`$TOKEN\`
+
+## Servicios
+
+| Servicio | Dirección |
+|---|---|
+| Proxmox | https://$PVE_IP:8006 |
+| nginx (CT $NGINX_VMID) | $NGINX_IP — certificados: $CERT_MODE |
+| Defguard (VM $DEFGUARD_VMID) | $DEFGUARD_IP |
+| Panel de Defguard | https://$PANEL_DOMAIN (solo LAN/VPN) |
+| Enrollment | https://$ENROLL_DOMAIN |
+| VPN | $VPN_DOMAIN:$WG_PORT/udp — red $VPN_CIDR |
+
+## Lo que falta (a mano)
+
+1. **Router:** TCP 80 y 443 → $NGINX_IP · UDP $WG_PORT → $DEFGUARD_IP
+2. **DNS:** \`$ENROLL_DOMAIN\` → tu IP pública · \`$VPN_DOMAIN\` → tu IP pública
+   (sin proxy de Cloudflare) · \`$PANEL_DOMAIN\` → $NGINX_IP (sin proxy)
+3. **Asistente de Defguard:** abre https://$PANEL_DOMAIN desde tu LAN.
+   Enrollment: https://$ENROLL_DOMAIN · Edge y Gateway: nombres de servicio
+   \`edge\` y \`gateway\` · VPN: red $VPN_CIDR, endpoint $VPN_DOMAIN, puerto $WG_PORT,
+   redes permitidas $LAN_CIDR
+4. **Reinicia el host** cuando puedas, para cargar el kernel actualizado.
+
+## Si algo falló
+
+- Log completo: \`/var/log/pve-bootstrap.log\`
+- Log de la VM: \`ssh $ADMIN_USER@$DEFGUARD_IP sudo cat /var/log/cloud-init-output.log\`
+- Puedes repetir este script: \`bash /root/pve-bootstrap/first-boot.sh\`
+EOF
+  )
+  grep -q INSTALACION-DATOS /etc/motd 2>/dev/null || \
+    printf '\n  pve-bootstrap: lee /root/INSTALACION-DATOS.md, llévatelo y bórralo.\n\n' >> /etc/motd
+}
+
+cp "$0" "$WORK/first-boot.sh" 2>/dev/null
+
+# --- 1. Internet ---------------------------------------------------------------
+step "Esperando conexión a internet"
+net=0
+for _ in $(seq 1 60); do
+  if curl -fsS -o /dev/null --max-time 5 http://download.proxmox.com/; then net=1; break; fi
+  sleep 5
+done
+if [ "$net" = 1 ]; then ok "Conexión a internet"
+else fail "Sin conexión a internet (revisa gateway $GATEWAY y DNS $DNS)"; write_datos; exit 1; fi
+
+# --- 2. Repositorios y actualización --------------------------------------------
+step "Repositorios"
+for f in /etc/apt/sources.list.d/pve-enterprise.sources /etc/apt/sources.list.d/ceph.sources; do
+  if [ -f "$f" ] && ! grep -q '^Enabled: false' "$f"; then sed -i '/^Types:/a Enabled: false' "$f"; fi
+done
+cat > /etc/apt/sources.list.d/pve-no-subscription.sources <<'EOF'
+Types: deb
+URIs: http://download.proxmox.com/debian/pve
+Suites: trixie
+Components: pve-no-subscription
+Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+EOF
+if apt-get update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade; then
+  ok "Repositorio no-subscription y sistema actualizado"
+else
+  fail "Actualización del sistema"
+fi
+apt-get install -y sudo || true
+
+# --- 3. Usuario y SSH -----------------------------------------------------------
+step "Usuario $ADMIN_USER y SSH"
+id "$ADMIN_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$ADMIN_USER"
+usermod -aG sudo "$ADMIN_USER"
+echo "$ADMIN_USER:$ADMIN_PW" | chpasswd
+install -d -m 700 -o "$ADMIN_USER" -g "$ADMIN_USER" "/home/$ADMIN_USER/.ssh"
+echo "$SSH_PUB_KEY" > "/home/$ADMIN_USER/.ssh/authorized_keys"
+chown "$ADMIN_USER:$ADMIN_USER" "/home/$ADMIN_USER/.ssh/authorized_keys"
+chmod 600 "/home/$ADMIN_USER/.ssh/authorized_keys"
+cat > /etc/ssh/sshd_config.d/10-pve-bootstrap.conf <<'EOF'
+PasswordAuthentication no
+PermitRootLogin prohibit-password
+EOF
+if systemctl reload ssh; then ok "Usuario $ADMIN_USER y SSH solo con clave"; else fail "Configurar SSH"; fi
+
+# --- 4. Usuarios de Proxmox y token ------------------------------------------------
+step "Usuarios de Proxmox y token de Terraform"
+pveum user add "$ADMIN_USER@pam" 2>/dev/null
+pveum acl modify / --users "$ADMIN_USER@pam" --roles Administrator
+pveum user add terraform@pve 2>/dev/null
+pveum acl modify / --users terraform@pve --roles Administrator
+pveum user token remove terraform@pve tf >/dev/null 2>&1
+TV=$(pveum user token add terraform@pve tf --privsep 0 --output-format json 2>/dev/null \
+     | perl -MJSON::PP -e 'local $/; my $d = decode_json(<STDIN>); print $d->{value}' 2>/dev/null)
+if [ -n "$TV" ]; then TOKEN="terraform@pve!tf=$TV"; ok "Usuario web $ADMIN_USER@pam y token de Terraform"
+else fail "Token de Terraform"; fi
+
+# --- 5. Almacenamiento e imágenes ---------------------------------------------------
+step "Plantilla Debian 13 e imagen cloud"
+pvesm set local --content iso,vztmpl,backup,import,snippets
+pveam update
+TPL=$(pveam available --section system | awk '/debian-13-standard/ {print $2}' | sort -V | tail -1)
+if [ -n "$TPL" ] && pveam download local "$TPL"; then ok "Plantilla LXC $TPL"
+else fail "Descargar plantilla LXC Debian 13"; fi
+
+IMG=/var/lib/vz/import/debian-13-genericcloud-amd64.qcow2
+mkdir -p /var/lib/vz/import
+if wget -q -O "$IMG" https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2; then
+  ok "Imagen cloud de Debian 13"
+else
+  fail "Descargar imagen cloud de Debian 13"
+fi
+
+# --- 6. VM de Defguard ----------------------------------------------------------------
+step "VM $DEFGUARD_VMID de Defguard"
+mkdir -p /var/lib/vz/snippets
+unb64 "$EMBED_USERDATA" "$WORK/ud.yaml"
+sed -e "s|@@ADMIN_PW@@|$ADMIN_PW|g" -e "s|@@DB_PW@@|$DB_PW|g" "$WORK/ud.yaml" > /var/lib/vz/snippets/defguard-user.yaml
+chmod 600 /var/lib/vz/snippets/defguard-user.yaml
+rm -f "$WORK/ud.yaml"
+if ! qm status "$DEFGUARD_VMID" >/dev/null 2>&1; then
+  qm create "$DEFGUARD_VMID" --name defguard --memory 2048 --cores 2 --cpu x86-64-v2-AES \
+    --ostype l26 --net0 "virtio,bridge=$BRIDGE" --scsihw virtio-scsi-pci \
+    --serial0 socket --vga serial0 --agent enabled=1 --onboot 1 --startup order=1 \
+  && qm set "$DEFGUARD_VMID" --scsi0 "$DATASTORE:0,import-from=$IMG,discard=on" \
+  && qm resize "$DEFGUARD_VMID" scsi0 20G \
+  && qm set "$DEFGUARD_VMID" --ide2 "$DATASTORE:cloudinit" --boot order=scsi0 \
+  && qm set "$DEFGUARD_VMID" --ipconfig0 "ip=$DEFGUARD_IP/$PREFIX,gw=$GATEWAY" --nameserver "$DNS" \
+       --cicustom "user=local:snippets/defguard-user.yaml"
+fi
+if qm start "$DEFGUARD_VMID" 2>/dev/null || qm status "$DEFGUARD_VMID" | grep -q running; then
+  ok "VM de Defguard creada y arrancada"
+else
+  fail "Crear o arrancar la VM de Defguard"
+fi
+
+# --- 7. CT de nginx -------------------------------------------------------------------
+step "CT $NGINX_VMID de nginx"
+echo "$SSH_PUB_KEY" > "$WORK/key.pub"
+if ! pct status "$NGINX_VMID" >/dev/null 2>&1; then
+  pct create "$NGINX_VMID" "local:vztmpl/$TPL" --hostname nginx --cores 1 --memory 512 --swap 512 \
+    --rootfs "$DATASTORE:8" --net0 "name=eth0,bridge=$BRIDGE,ip=$NGINX_IP/$PREFIX,gw=$GATEWAY" \
+    --nameserver "$DNS" --unprivileged 1 --features nesting=1 --onboot 1 --startup order=2 \
+    --password "$CT_ROOT_PW" --ssh-public-keys "$WORK/key.pub"
+fi
+pct start "$NGINX_VMID" 2>/dev/null
+for _ in $(seq 1 30); do
+  pct exec "$NGINX_VMID" -- getent hosts deb.debian.org >/dev/null 2>&1 && break
+  sleep 3
+done
+if pct exec "$NGINX_VMID" -- bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx openssl'; then
+  pct exec "$NGINX_VMID" -- install -d -m 700 /etc/nginx/ssl
+  if [ -n "$EMBED_FULLCHAIN" ] && [ -n "$EMBED_PRIVKEY" ]; then
+    unb64 "$EMBED_FULLCHAIN" "$WORK/fullchain.pem"
+    unb64 "$EMBED_PRIVKEY" "$WORK/privkey.pem"
+    pct push "$NGINX_VMID" "$WORK/fullchain.pem" /etc/nginx/ssl/fullchain.pem --perms 0644
+    pct push "$NGINX_VMID" "$WORK/privkey.pem" /etc/nginx/ssl/privkey.pem --perms 0600
+    rm -f "$WORK/fullchain.pem" "$WORK/privkey.pem"
+  else
+    CERT_MODE="AUTOFIRMADO temporal (cámbialo con update-certs.yml)"
+    pct exec "$NGINX_VMID" -- openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
+      -subj "/CN=$PANEL_DOMAIN" -addext "subjectAltName=DNS:$ENROLL_DOMAIN,DNS:$PANEL_DOMAIN" \
+      -keyout /etc/nginx/ssl/privkey.pem -out /etc/nginx/ssl/fullchain.pem
+  fi
+  unb64 "$EMBED_NGINX" "$WORK/defguard.conf"
+  pct push "$NGINX_VMID" "$WORK/defguard.conf" /etc/nginx/sites-available/defguard.conf
+  pct exec "$NGINX_VMID" -- ln -sf /etc/nginx/sites-available/defguard.conf /etc/nginx/sites-enabled/defguard.conf
+  pct exec "$NGINX_VMID" -- rm -f /etc/nginx/sites-enabled/default
+  if pct exec "$NGINX_VMID" -- bash -c 'nginx -t && systemctl reload nginx'; then
+    ok "CT de nginx con $CERT_MODE"
+  else
+    fail "Configuración de nginx (nginx -t)"
+  fi
+else
+  fail "Instalar nginx en el CT (¿sin red en el CT?)"
+fi
+
+# --- 8. Esperar a Defguard ------------------------------------------------------------
+step "Esperando a que Defguard responda (puede tardar 10-15 min)"
+up=0
+for _ in $(seq 1 120); do
+  if curl -s -o /dev/null --max-time 5 "http://$DEFGUARD_IP:8000/"; then up=1; break; fi
+  sleep 10
+done
+if [ "$up" = 1 ]; then ok "Defguard responde en $DEFGUARD_IP:8000"
+else fail "Defguard no responde tras 20 min (mira cloud-init en la VM)"; fi
+
+if curl -sk -o /dev/null --max-time 5 --resolve "$PANEL_DOMAIN:443:$NGINX_IP" "https://$PANEL_DOMAIN/"; then
+  ok "nginx sirve el panel de Defguard"
+else
+  fail "nginx no responde para $PANEL_DOMAIN"
+fi
+
+# --- 9. Resultado -----------------------------------------------------------------------
+step "Escribiendo $DATOS"
+write_datos
+echo "Terminado. Fallos: $FAILED"

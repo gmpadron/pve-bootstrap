@@ -1,0 +1,19 @@
+# Actualiza el sistema del CT de nginx y de la VM de Defguard, y las imágenes de Defguard
+#   ansible-playbook playbooks/actualizar.yml
+- name: Actualizar paquetes
+  hosts: nginx:defguard
+  tasks:
+    - name: apt dist-upgrade
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist
+
+- name: Actualizar Defguard
+  hosts: defguard
+  tasks:
+    - name: Bajar imágenes nuevas y reiniciar contenedores
+      ansible.builtin.shell: docker compose pull && docker compose up -d
+      args:
+        chdir: /opt/defguard
+      register: dc
+      changed_when: "'Pulled' in dc.stderr or 'Recreated' in dc.stderr"
