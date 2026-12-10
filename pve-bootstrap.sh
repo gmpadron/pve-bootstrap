@@ -73,14 +73,19 @@ case "$cols" in ''|*[!0-9]*) cols=72 ;; esac
 LINE=$(printf '%*s' "$cols" '' | sed 's/ /─/g')
 
 TMPDIR_HL=""
+ALT=0
+# Pantalla alternativa (como vim o less): al redibujar no se acumulan copias en el historial
+alt_on()  { [ "$TTY" = 1 ] && [ "$SIMPLE" != 1 ] && [ "$ALT" = 0 ] && { printf '\033[?1049h\033[H'; ALT=1; }; }
+alt_off() { [ "$ALT" = 1 ] && { printf '\033[?1049l'; ALT=0; }; }
 cleanup() {
   [ "$TTY" = 1 ] && printf '\033[?25h'
+  alt_off
   [ -n "$TMPDIR_HL" ] && rm -rf "$TMPDIR_HL"
 }
 trap cleanup EXIT
-trap 'printf "\n%s Cancelado.\n" "$KO"; exit 130' INT
+trap 'alt_off; printf "\n%s Cancelado.\n" "$KO"; exit 130' INT
 
-die() { printf '\n%s %s\n' "$KO" "$1"; exit 1; }
+die() { [ "$TTY" = 1 ] && printf '\033[?25h'; alt_off; printf '\n%s %s\n' "$KO" "$1"; exit 1; }
 
 # Lee una línea; si se acaba la entrada, sale en vez de quedarse en bucle
 readline() { IFS= read -r "$1" || die "Entrada cerrada. Saliendo."; }
@@ -153,7 +158,7 @@ SECTIONS="configurar · iso · mi pc · datos"
 CONFIG_SECTIONS="red servidor servicios dominios vpn usuario"
 CUR_SECTION=""
 
-clear_screen() { [ "$TTY" = 1 ] && printf '\033[2J\033[H'; }
+clear_screen() { [ "$TTY" = 1 ] && printf '\033[H\033[2J'; }
 
 header() {
   clear_screen
@@ -201,20 +206,72 @@ menu() {
     done
   fi
 
-  printf '%s?%s %s%s%s  %s↑↓ mover · enter elegir%s\n' "$G" "$N" "$B" "$q" "$N" "$D" "$N"
-  printf '\033[?25l'
+  # El menú se redibuja subiendo el cursor n líneas. Para que eso funcione, cada opción
+  # tiene que ocupar exactamente UNA línea: si alguna se parte en dos, o el menú no cabe
+  # a lo alto, el cursor no vuelve al principio y el menú se va repitiendo hacia abajo.
+  term_size
+  if [ $((n + 2)) -gt "$TERM_ROWS" ]; then
+    # No cabe a lo alto: menú con números (no se redibuja, no se puede descuadrar)
+    SIMPLE=1 menu "$q" "${opts[@]}"; return
+  fi
+  local labels=() descs=() rows0="$TERM_ROWS" cols0="$TERM_COLS" rc
+  _fit() {
+    # Recorta etiqueta y descripción para que cada línea quepa en cols-1 caracteres
+    local avail=$((TERM_COLS - 1)) lw="$w" dmax
+    # 2 del "❯ " delante + 2 de separación detrás (se imprimen aunque no haya descripción)
+    [ $((2 + lw + 2)) -gt "$avail" ] && lw=$((avail - 4))
+    [ "$lw" -lt 1 ] && lw=1
+    dmax=$((avail - 2 - lw - 2))
+    for ((i = 0; i < n; i++)); do
+      labels[$i]=$(pad "$(cut_chars "${opts[$i]%%|*}" "$lw")" "$lw")
+      if [ "$dmax" -ge 4 ]; then descs[$i]=$(cut_chars "${opts[$i]#*|}" "$dmax"); else descs[$i]=""; fi
+    done
+  }
+  _start() {
+    printf '%s?%s %s%s%s  %s↑↓ mover · enter elegir%s\n' "$G" "$N" "$B" "$q" "$N" "$D" "$N"
+    printf '\033[?25l'
+    _fit
+    # Reservo las líneas del menú ANTES de dibujar: si el terminal tiene que desplazarse,
+    # lo hace ahora, y al redibujar el cursor siempre puede volver al principio del menú
+    for ((i = 0; i < n; i++)); do printf '\n'; done
+    printf '\033[%dA' "$n"
+  }
   _draw() {
     for ((i = 0; i < n; i++)); do
       if [ $i -eq $sel ]; then
-        printf '\033[2K%s❯ %s%s%s  %s%s%s\n' "$Y" "$B" "$(pad "${opts[$i]%%|*}" "$w")" "$N" "$G" "${opts[$i]#*|}" "$N"
+        printf '\r\033[2K%s❯ %s%s%s  %s%s%s\n' "$Y" "$B" "${labels[$i]}" "$N" "$G" "${descs[$i]}" "$N"
       else
-        printf '\033[2K  %s  %s%s%s\n' "$(pad "${opts[$i]%%|*}" "$w")" "$D" "${opts[$i]#*|}" "$N"
+        printf '\r\033[2K  %s  %s%s%s\n' "${labels[$i]}" "$D" "${descs[$i]}" "$N"
       fi
     done
   }
+  _redraw() {
+    # Si el terminal cambió de tamaño, lo que había en pantalla puede haberse recolocado
+    # y ya no sé dónde empieza el menú: limpio y lo dibujo de nuevo arriba del todo
+    term_size
+    if [ "$TERM_ROWS" != "$rows0" ] || [ "$TERM_COLS" != "$cols0" ]; then
+      rows0="$TERM_ROWS"; cols0="$TERM_COLS"
+      if [ $((n + 2)) -gt "$TERM_ROWS" ]; then
+        printf '\033[H\033[2J\033[?25h'; SIMPLE=1 menu "$q" "${opts[@]}"; return 1
+      fi
+      printf '\033[H\033[2J'; _start
+    else
+      printf '\033[%dA' "$n"
+    fi
+    _draw
+  }
+  _start
   _draw
   while :; do
-    IFS= read -rsn1 key || die "Entrada cerrada. Saliendo."
+    # bash 4+: espera como mucho 1 s para notar cambios de tamaño sin pulsar nada.
+    # bash 3.2 no distingue el timeout del fin de entrada, así que ahí espera a una tecla.
+    if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
+      IFS= read -rsn1 -t 1 key; rc=$?
+      if [ "$rc" -gt 128 ]; then _redraw || return 0; continue; fi
+      [ "$rc" = 0 ] || die "Entrada cerrada. Saliendo."
+    else
+      IFS= read -rsn1 key || die "Entrada cerrada. Saliendo."
+    fi
     case "$key" in
       $'\033')
         IFS= read -rsn2 -t 1 rest
@@ -224,11 +281,10 @@ menu() {
         esac ;;
       k) sel=$(( (sel - 1 + n) % n )) ;;
       j) sel=$(( (sel + 1) % n )) ;;
-      [1-9]) if [ "$key" -le "$n" ]; then sel=$((key - 1)); printf '\033[%dA' "$n"; _draw; break; fi ;;
+      [1-9]) if [ "$key" -le "$n" ]; then sel=$((key - 1)); _redraw || return 0; break; fi ;;
       '') break ;;
     esac
-    printf '\033[%dA' "$n"
-    _draw
+    _redraw || return 0
   done
   printf '\033[?25h'
   MENU_RESULT=$sel
@@ -276,6 +332,29 @@ pad() {
   local len; len=$(printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c)
   local n=$(( $2 - len )); [ "$n" -lt 0 ] && n=0
   printf '%s%*s' "$1" "$n" ''
+}
+
+# Tamaño real del terminal → TERM_ROWS y TERM_COLS.
+# Ojo: $(tput cols) no ve el terminal (su salida va a un pipe) y devuelve 80 aunque sea más estrecho
+term_size() {
+  local s; s=$(stty size </dev/tty 2>/dev/null)
+  TERM_ROWS="${s% *}"; TERM_COLS="${s#* }"
+  case "$TERM_ROWS" in ''|*[!0-9]*|0) TERM_ROWS=24 ;; esac
+  case "$TERM_COLS" in ''|*[!0-9]*|0) TERM_COLS=80 ;; esac
+}
+
+# Recorta a como mucho $2 caracteres (no bytes) y pone … si sobra; no depende del locale
+cut_chars() {
+  local len; len=$(printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c)
+  if [ "$len" -le "$2" ]; then printf '%s' "$1"; return; fi
+  [ "$2" -lt 1 ] && return
+  ( LC_ALL=C; s="$1"; out=""; c=0; i=0
+    while [ "$i" -lt "${#s}" ]; do
+      b="${s:$i:1}"
+      case "$b" in [$'\200'-$'\277']) ;; *) c=$((c + 1)); [ "$c" -ge "$2" ] && break ;; esac
+      out="$out$b"; i=$((i + 1))
+    done
+    printf '%s…' "$out" )
 }
 
 norm_mac() { printf '%s' "$1" | tr 'A-F' 'a-f' | sed 's/[-:. ]//g'; }
@@ -1276,6 +1355,7 @@ main() {
   detect_os
   check_tools
   if [ -n "$CONFIG_ARG" ]; then configure_from_file; exit $?; fi
+  alt_on
   if [ "$MODE" = auto ]; then do_configure; fi
   while :; do
     CUR_SECTION=""; header
@@ -1291,7 +1371,7 @@ main() {
       1) do_iso ;;
       2) do_prep_pc ;;
       3) do_fetch ;;
-      *) printf '\n'; exit 0 ;;
+      *) alt_off; exit 0 ;;
     esac
   done
 }
