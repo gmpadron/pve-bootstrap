@@ -1029,19 +1029,48 @@ proxmox-auto-install-assistant prepare-iso "$SRC_ISO" --fetch-from iso --answer-
 if [ -n "${DISK_MODE:-}" ]; then
   echo "Metiendo elegir-disco.sh en el instalador (disco: $DISK_MODE)..."
   command -v unsquashfs >/dev/null 2>&1 || apt-get install -y -qq squashfs-tools >/dev/null
+  # El instalador trae archivos especiales (dispositivos de overlayfs y xattrs trusted.*) que
+  # no se pueden crear en disco sin permisos extra. Con "unsquashfs -pf" (squashfs-tools 4.6+)
+  # se describe como texto y mksquashfs lo reconstruye: no hace falta extraerlo ni privilegios.
+  SQV=$(unsquashfs -version 2>&1 | awk "NR==1 {print \$3}")
+  case "$SQV" in
+    4.[6-9]*|4.[1-9][0-9]*|[5-9].*) ;;
+    *) echo "ERROR: hace falta squashfs-tools 4.6 o superior (hay ${SQV:-?}). Usa un nombre de disco en DISK."; exit 1 ;;
+  esac
   OUT=$(ls -t ./*-auto-from-iso.iso | head -1)
   T=$(mktemp -d)
   xorriso -osirrox on -indev "$OUT" -extract /pve-installer.squashfs "$T/inst.sqfs" >/dev/null 2>&1 \
     || { echo "ERROR: esta ISO no tiene /pve-installer.squashfs (¿versión nueva de Proxmox?). Usa un nombre de disco en DISK."; exit 1; }
-  unsquashfs -q -d "$T/root" "$T/inst.sqfs" >/dev/null
-  F="$T/root/usr/bin/proxmox-fetch-answer"
-  [ -x "$F" ] || { echo "ERROR: no encuentro proxmox-fetch-answer en el instalador. Usa un nombre de disco en DISK."; exit 1; }
-  mv "$F" "$F.real"
-  cp build/elegir-disco.sh "$F"; chmod 755 "$F"
-  COMP=$(unsquashfs -s "$T/inst.sqfs" | awk "/^Compression/ {print \$2; exit}")
-  mksquashfs "$T/root" "$T/new.sqfs" -comp "${COMP:-zstd}" -noappend -quiet
-  xorriso -indev "$OUT" -outdev "$OUT.new" -boot_image any replay -update "$T/new.sqfs" /pve-installer.squashfs >/dev/null 2>&1 \
-    || { echo "ERROR: no pude reempaquetar la ISO"; exit 1; }
+  # Mismos parámetros que el original (compresión, nivel y tamaño de bloque)
+  unsquashfs -s "$T/inst.sqfs" > "$T/info"
+  COMP=$(awk "/^Compression/ {print \$2; exit}" "$T/info")
+  SQOPTS="-comp ${COMP:-zstd}"
+  BS=$(awk "/^Block size/ {print \$3; exit}" "$T/info"); [ -n "$BS" ] && SQOPTS="$SQOPTS -b $BS"
+  LVL=$(awk "/compression-level/ {print \$2; exit}" "$T/info"); [ -n "$LVL" ] && SQOPTS="$SQOPTS -Xcompression-level $LVL"
+  # Archivo pseudo = cabecera de texto + datos. Solo edito la cabecera; los datos no se tocan
+  unsquashfs -pf "$T/fs.pf" "$T/inst.sqfs" >/dev/null
+  rm -f "$T/inst.sqfs"
+  OFF=$(grep -abo -m1 "^# START OF DATA - DO NOT MODIFY$" "$T/fs.pf" | cut -d: -f1)
+  [ -n "$OFF" ] || { echo "ERROR: no entiendo la descripción del instalador. Usa un nombre de disco en DISK."; exit 1; }
+  head -c "$OFF" "$T/fs.pf" > "$T/cabecera"
+  grep -q "^usr/bin/proxmox-fetch-answer [A-Za-z] " "$T/cabecera" \
+    || { echo "ERROR: no encuentro proxmox-fetch-answer en el instalador. Usa un nombre de disco en DISK."; exit 1; }
+  # El original pasa a .real y en su sitio va elegir-disco.sh
+  sed -i "s|^usr/bin/proxmox-fetch-answer \([A-Za-z]\) |usr/bin/proxmox-fetch-answer.real \1 |" "$T/cabecera"
+  cp build/elegir-disco.sh "$T/elegir-disco.sh"
+  echo "usr/bin/proxmox-fetch-answer f 755 0 0 cat $T/elegir-disco.sh" > "$T/extra.pf"
+  { cat "$T/cabecera"; tail -c +"$((OFF + 1))" "$T/fs.pf"; } \
+    | mksquashfs - "$T/new.sqfs" -pf - -pf "$T/extra.pf" $SQOPTS -noappend -quiet -no-progress
+  rm -f "$T/fs.pf"
+  # Igual que proxmox-auto-install-assistant: se modifica la ISO en su sitio (-dev), sin tocar
+  # la zona de arranque (keep) y conservando el UUID, que GRUB usa para encontrar el volumen.
+  # Reescribirla entera (-outdev + replay) rompe el MBR/GPT híbrido de la ISO de Proxmox.
+  UUID=$(xorriso -indev "$OUT" -report_el_torito as_mkisofs 2>/dev/null | sed -n "s/^--modification-date=.\([0-9]*\).*/\1/p")
+  [ -n "$UUID" ] || { echo "ERROR: no puedo leer el UUID de la ISO"; exit 1; }
+  cp "$OUT" "$OUT.new"
+  xorriso -boot_image any keep -volume_date uuid "$UUID" -dev "$OUT.new" \
+      -update "$T/new.sqfs" /pve-installer.squashfs >/dev/null 2>&1 \
+    || { rm -f "$OUT.new"; echo "ERROR: no pude reempaquetar la ISO"; exit 1; }
   mv -f "$OUT.new" "$OUT"
   rm -rf "$T"
   echo "elegir-disco.sh instalado"
