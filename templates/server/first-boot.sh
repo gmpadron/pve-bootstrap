@@ -51,6 +51,16 @@ fail() { echo "[FALLO] $1"; ROWS="$ROWS| ✗ | $1 |"$'\n'; FAILED=1; }
 step() { echo; echo "==> $(date '+%H:%M:%S') $1"; }
 gen_pw() { tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
 unb64() { printf '%s' "$1" | base64 -d > "$2"; }
+# Reintenta un comando (descargas, apt...) antes de darlo por fallido
+retry() {
+  local n=0
+  until "$@"; do
+    n=$((n + 1)); [ "$n" -ge 4 ] && return 1
+    echo "  falló, reintento $n de 3 en 15 s..."; sleep 15
+  done
+}
+# Arquitectura del servidor (amd64 casi siempre): las plantillas e imágenes deben coincidir
+ARCH=$(dpkg --print-architecture 2>/dev/null || echo amd64)
 
 ADMIN_PW=$(gen_pw 20)
 CT_ROOT_PW=$(gen_pw 20)
@@ -148,7 +158,7 @@ Suites: trixie
 Components: pve-no-subscription
 Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
 EOF
-if apt-get update && apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade; then
+if retry apt-get update && retry apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade; then
   ok "Repositorio no-subscription y sistema actualizado"
 else
   fail "Actualización del sistema"
@@ -185,14 +195,15 @@ else fail "Token de Terraform"; fi
 # --- 5. Almacenamiento e imágenes ---------------------------------------------------
 step "Plantilla Debian 13 e imagen cloud"
 pvesm set local --content iso,vztmpl,backup,import,snippets
-pveam update
-TPL=$(pveam available --section system | awk '/debian-13-standard/ {print $2}' | sort -V | tail -1)
-if [ -n "$TPL" ] && pveam download local "$TPL"; then ok "Plantilla LXC $TPL"
+# Solo plantillas de la arquitectura del servidor (la lista trae amd64 y arm64)
+retry pveam update >/dev/null
+TPL=$(pveam available --section system | awk -v a="_${ARCH}." '/debian-13-standard/ && index($2, a) {print $2}' | sort -V | tail -1)
+if [ -n "$TPL" ] && retry pveam download local "$TPL"; then ok "Plantilla LXC $TPL"
 else fail "Descargar plantilla LXC Debian 13"; fi
 
-IMG=/var/lib/vz/import/debian-13-genericcloud-amd64.qcow2
+IMG=/var/lib/vz/import/debian-13-genericcloud-$ARCH.qcow2
 mkdir -p /var/lib/vz/import
-if wget -q -O "$IMG" https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2; then
+if retry wget -q -O "$IMG" "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-$ARCH.qcow2"; then
   ok "Imagen cloud de Debian 13"
 else
   fail "Descargar imagen cloud de Debian 13"
@@ -286,7 +297,7 @@ for _ in $(seq 1 30); do
   pct exec "$NGINX_VMID" -- getent hosts deb.debian.org >/dev/null 2>&1 && break
   sleep 3
 done
-if pct exec "$NGINX_VMID" -- bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx openssl'; then
+if retry pct exec "$NGINX_VMID" -- bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx openssl'; then
   pct exec "$NGINX_VMID" -- sed -i 's/^\s*# gzip_/\tgzip_/' /etc/nginx/nginx.conf
   pct exec "$NGINX_VMID" -- install -d -m 700 /etc/nginx/ssl
   if [ -n "$EMBED_FULLCHAIN" ] && [ -n "$EMBED_PRIVKEY" ]; then

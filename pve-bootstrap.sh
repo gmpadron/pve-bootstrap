@@ -582,6 +582,19 @@ show_tools() {
 
 pause() { printf '\n%sPulsa Enter para volver al menú%s ' "$D" "$N"; local x; readline x; }
 
+# Repite un comando hasta que funcione o pase el tiempo, con un aviso que se actualiza.
+#   wait_until SEGUNDOS_MAX CADA "mensaje" comando...
+wait_until() {
+  local max="$1" every="$2" msg="$3" t=0; shift 3
+  while ! "$@" >/dev/null 2>&1; do
+    if [ "$t" -ge "$max" ]; then printf '\r\033[2K'; return 1; fi
+    printf '\r\033[2K  %s %s %s(%s s · Ctrl+C para cancelar)%s' "$WARN" "$msg" "$D" "$t" "$N"
+    sleep "$every"; t=$((t + every))
+  done
+  [ "$t" -gt 0 ] && printf '\r\033[2K'
+  return 0
+}
+
 # --- Valores por defecto -----------------------------------------------------------
 PVE_IP="192.168.1.200"; PREFIX="24"; GATEWAY=""; DNS="1.1.1.1"
 NODE_NAME="pve01"; DISK=""; MAC=""; EXTRA_DISKS=""; KEYBOARD="en-us"; COUNTRY="us"; TIMEZONE="UTC"
@@ -1098,7 +1111,14 @@ do_iso() {
   # 2. herramienta para preparar la ISO
   local builder=""
   if has proxmox-auto-install-assistant && has xorriso && has openssl; then builder="local"
-  elif has docker && docker info >/dev/null 2>&1; then builder="docker"
+  elif has docker; then
+    if docker info >/dev/null 2>&1; then
+      builder="docker"
+    else
+      # Docker instalado pero parado: en Mac lo abro y espero a que arranque
+      [ "$OS_KIND" = mac ] && { open -ga Docker 2>/dev/null || open -ga OrbStack 2>/dev/null; }
+      wait_until 180 3 "Esperando a que Docker arranque..." docker info && builder="docker"
+    fi
   fi
   case "$builder" in
     local)  printf '  %s proxmox-auto-install-assistant instalado\n' "$OK" ;;
@@ -1152,20 +1172,22 @@ do_iso() {
   printf '  %sBuscando la última ISO de Proxmox VE...%s\n' "$D" "$N"
   local base="" iso="" idx
   for base in $ISO_BASES; do
-    idx=$(curl -fsSL --max-time 20 "$base/" 2>/dev/null) || continue
+    idx=$(curl -fsSL --retry 3 --retry-delay 5 --max-time 30 "$base/" 2>/dev/null) || continue
     iso=$(printf '%s' "$idx" | grep -o 'proxmox-ve_[0-9][0-9.]*-[0-9][0-9]*\.iso' | sort -u | sort -V | tail -1)
     [ -n "$iso" ] && break
   done
   [ -n "$iso" ] || { printf '  %s No pude consultar las ISOs de Proxmox (¿sin internet?)\n' "$KO"; pause; return; }
   printf '  %s Última versión: %s\n' "$OK" "$iso"
   local isopath="$PRIV/iso/$iso" sums want got
-  sums=$(curl -fsSL --max-time 20 "$base/SHA256SUMS" 2>/dev/null)
+  sums=$(curl -fsSL --retry 3 --retry-delay 5 --max-time 30 "$base/SHA256SUMS" 2>/dev/null)
   want=$(printf '%s\n' "$sums" | awk -v f="$iso" '$2==f || $2=="*"f {print $1}' | head -1)
   if [ -f "$isopath" ] && [ -n "$want" ] && [ "$(sha256_of "$isopath")" = "$want" ]; then
     printf '  %s Ya estaba descargada y verificada\n' "$OK"
   else
     printf '  %sDescargando %s (unos 1,5 GB)...%s\n' "$D" "$iso" "$N"
-    curl -fL --progress-bar -o "$isopath.part" "$base/$iso" || { printf '  %s Falló la descarga\n' "$KO"; pause; return; }
+    # -C -: si se corta, continúa donde se quedó; --retry: reintenta solo
+    curl -fL --retry 5 --retry-delay 10 -C - --progress-bar -o "$isopath.part" "$base/$iso" \
+      || { printf '  %s Falló la descarga (vuelve a intentarlo: seguirá donde se quedó)\n' "$KO"; pause; return; }
     mv "$isopath.part" "$isopath"
     if [ -n "$want" ]; then
       got=$(sha256_of "$isopath")
@@ -1375,22 +1397,39 @@ do_fetch() {
   mkdir -p "$PRIV/datos"; chmod 700 "$PRIV/datos" 2>/dev/null
   local dest="$PRIV/datos/INSTALACION-DATOS.md" err
   printf '  %sConectando con root@%s...%s\n' "$D" "$PVE_IP" "$N"
+  # Espera en vez de fallar: red que aún no responde (o permiso de red local en
+  # macOS) y servidor que todavía está terminando el primer arranque
+  local waited=0 limit=2700 every msg hint=""
+  # macOS pide permiso de «Red local» la primera vez que la Terminal conecta con tu red
+  [ "$OS_KIND" = mac ] && hint=" Si macOS pregunta por la «Red local», pulsa Permitir."
   while :; do
-    err=$(scp -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "root@$PVE_IP:/root/INSTALACION-DATOS.md" "$dest" 2>&1) && break
+    err=$(scp -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o BatchMode=yes \
+          "root@$PVE_IP:/root/INSTALACION-DATOS.md" "$dest" 2>&1) && break
     if printf '%s' "$err" | grep -q "IDENTIFICATION HAS CHANGED"; then
-      printf '  %s La huella SSH de %s cambió (normal tras reinstalar)\n' "$WARN" "$PVE_IP"
+      printf '\r\033[2K  %s La huella SSH de %s cambió (normal tras reinstalar)\n' "$WARN" "$PVE_IP"
       menu "¿Borro la huella vieja y reintento?" "Sí|ssh-keygen -R $PVE_IP" "No|volver"
       [ "$MENU_RESULT" = 0 ] || return
       ssh-keygen -R "$PVE_IP" >/dev/null 2>&1; continue
     fi
     if printf '%s' "$err" | grep -qi "no such file"; then
-      printf '  %s El servidor aún no ha terminado (no existe /root/INSTALACION-DATOS.md)\n' "$WARN"
-      printf '    %sEspera unos minutos. Progreso: ssh root@%s tail -f /var/log/pve-bootstrap.log%s\n' "$D" "$PVE_IP" "$N"
+      every=30; msg="El servidor aún está con el primer arranque; espero a que termine..."
+    elif printf '%s' "$err" | grep -Eqi "no route to host|network is unreachable|host is down|timed out|connection refused|connection reset|connection closed"; then
+      every=5; msg="Esperando a que el servidor responda...$hint"
     else
-      printf '  %s No pude conectar:\n%s\n' "$KO" "$(printf '%s' "$err" | sed 's/^/    /')"
+      printf '\r\033[2K  %s No pude conectar:\n%s\n' "$KO" "$(printf '%s' "$err" | sed 's/^/    /')"
+      printf '%s' "$err" | grep -qi "permission denied" && \
+        printf '    %s¿Está tu clave SSH cargada? (ssh-add -l)%s\n' "$D" "$N"
+      pause; return
     fi
-    pause; return
+    if [ "$waited" -ge "$limit" ]; then
+      printf '\r\033[2K  %s Sigo sin poder traer los datos tras %s min.\n' "$KO" "$((limit / 60))"
+      printf '    %sMira el progreso: ssh root@%s tail -f /var/log/pve-bootstrap.log%s\n' "$D" "$PVE_IP" "$N"
+      pause; return
+    fi
+    printf '\r\033[2K  %s %s %s(%s min · Ctrl+C para cancelar)%s' "$WARN" "$msg" "$D" "$((waited / 60))" "$N"
+    sleep "$every"; waited=$((waited + every))
   done
+  printf '\r\033[2K'
   chmod 600 "$dest"
   printf '  %s Copiado a privado/datos/INSTALACION-DATOS.md\n' "$OK"
   local tok
