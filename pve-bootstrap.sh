@@ -1009,6 +1009,7 @@ sha256_of() {
 }
 
 ISO_BUILD_SCRIPT='set -e
+export DEBIAN_FRONTEND=noninteractive
 cd "$WORK"
 if ! command -v proxmox-auto-install-assistant >/dev/null 2>&1; then
   echo "Instalando proxmox-auto-install-assistant en el contenedor..."
