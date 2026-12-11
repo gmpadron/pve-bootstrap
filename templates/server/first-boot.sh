@@ -67,6 +67,7 @@ CT_ROOT_PW=$(gen_pw 20)
 DB_PW=$(gen_pw 32)
 TOKEN="(no se pudo crear)"
 CERT_MODE="tus certificados"
+WORK_NOTE="- Puedes repetir este script: \`bash $WORK/first-boot.sh\`"
 
 write_datos() {
   local estado="Todo correcto"
@@ -127,7 +128,7 @@ Token de Terraform: \`$TOKEN\`
 
 - Log completo: \`/var/log/pve-bootstrap.log\`
 - Log de la VM: \`ssh $ADMIN_USER@$DEFGUARD_IP sudo cat /var/log/cloud-init-output.log\`
-- Puedes repetir este script: \`bash /root/pve-bootstrap/first-boot.sh\`
+$WORK_NOTE
 EOF
   )
   grep -q INSTALACION-DATOS /etc/motd 2>/dev/null || \
@@ -364,6 +365,15 @@ else
 fi
 
 # --- 9. Resultado -----------------------------------------------------------------------
+# La carpeta de trabajo tiene una copia de este script con tu certificado y su clave
+# privada dentro. Si todo fue bien se borra; si algo falló se deja para poder repetirlo.
+if [ "$FAILED" = 0 ]; then
+  rm -rf "$WORK"
+  WORK_NOTE="- La carpeta de trabajo \`$WORK\` (con la clave del certificado) se ha borrado sola."
+else
+  WORK_NOTE="- Puedes repetir este script: \`bash $WORK/first-boot.sh\`
+- Cuando todo funcione, borra \`$WORK\`: guarda la clave privada de tu certificado (\`rm -rf $WORK\`)."
+fi
 step "Escribiendo $DATOS"
 write_datos
 echo "Terminado. Fallos: $FAILED"

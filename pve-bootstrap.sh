@@ -1431,22 +1431,24 @@ do_fetch() {
   done
   printf '\r\033[2K'
   chmod 600 "$dest"
-  printf '  %s Copiado a privado/datos/INSTALACION-DATOS.md\n' "$OK"
+  printf '  %s Copiado a tu ordenador: %sinfra/privado/datos/INSTALACION-DATOS.md%s\n' "$OK" "$B" "$N"
   local tok
   tok=$(sed -n 's/.*\(terraform@pve!tf=[A-Za-z0-9-]*\).*/\1/p' "$dest" | head -1)
   if [ -n "$tok" ]; then
     ( umask 077; printf '%s' "$tok" > "$PRIV/datos/proxmox_token" )
-    printf '  %s Token de Terraform en privado/datos/proxmox_token\n' "$OK"
+    printf '  %s Token de Terraform en %sinfra/privado/datos/proxmox_token%s\n' "$OK" "$B" "$N"
   else
     printf '  %s El archivo no trae token (mira la tabla de estado)\n' "$WARN"
   fi
   grep -q "Estado: Todo correcto" "$dest" && printf '  %s El primer arranque terminó sin fallos\n' "$OK" \
     || printf '  %s El primer arranque tuvo fallos: abre el archivo y mira la tabla\n' "$WARN"
   echo
-  menu "¿Borro INSTALACION-DATOS.md del servidor?" "Sí|ya tengo la copia (shred)" "No|lo dejo allí"
+  printf '  Ya tienes los datos en tu ordenador. En el servidor sigue quedando una copia\n'
+  printf '  en %s/root/INSTALACION-DATOS.md%s, con todas las contraseñas en texto plano.\n\n' "$B" "$N"
+  menu "¿Borro la copia del servidor?" "Sí, bórrala (Recommended)|ya tengo la mía en infra/privado/datos" "No|la dejo en el servidor"
   if [ "$MENU_RESULT" = 0 ]; then
     ssh -o ConnectTimeout=10 "root@$PVE_IP" 'shred -u /root/INSTALACION-DATOS.md 2>/dev/null || rm -f /root/INSTALACION-DATOS.md' \
-      && printf '  %s Borrado del servidor\n' "$OK"
+      && printf '  %s Borrada del servidor. Tu copia sigue en infra/privado/datos/\n' "$OK"
   fi
   printf '\n  Ábrelo con: %scat %s%s\n' "$B" "$dest" "$N"
   printf '  %sPasa las contraseñas a tu gestor; el paso a paso de lo que falta está dentro.%s\n' "$D" "$N"
