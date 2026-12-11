@@ -1036,12 +1036,12 @@ if [ -n "${DISK_MODE:-}" ]; then
   SQV=$(unsquashfs -version 2>&1 | awk "NR==1 {print \$3}")
   case "$SQV" in
     4.[6-9]*|4.[1-9][0-9]*|[5-9].*) ;;
-    *) echo "ERROR: hace falta squashfs-tools 4.6 o superior (hay ${SQV:-?}). Usa un nombre de disco en DISK."; exit 1 ;;
+    *) echo "ERROR: hace falta squashfs-tools 4.6 o superior (hay ${SQV:-?}). Pon el disco (sda, nvme0n1...) en DISK y la MAC de la tarjeta en MAC."; exit 1 ;;
   esac
   OUT=$(ls -t ./*-auto-from-iso.iso | head -1)
   T=$(mktemp -d)
   xorriso -osirrox on -indev "$OUT" -extract /pve-installer.squashfs "$T/inst.sqfs" >/dev/null 2>&1 \
-    || { echo "ERROR: esta ISO no tiene /pve-installer.squashfs (¿versión nueva de Proxmox?). Usa un nombre de disco en DISK."; exit 1; }
+    || { echo "ERROR: esta ISO no tiene /pve-installer.squashfs (¿versión nueva de Proxmox?). Pon el disco (sda, nvme0n1...) en DISK y la MAC de la tarjeta en MAC."; exit 1; }
   # Mismos parámetros que el original (compresión, nivel y tamaño de bloque)
   unsquashfs -s "$T/inst.sqfs" > "$T/info"
   COMP=$(awk "/^Compression/ {print \$2; exit}" "$T/info")
@@ -1052,10 +1052,10 @@ if [ -n "${DISK_MODE:-}" ]; then
   unsquashfs -pf "$T/fs.pf" "$T/inst.sqfs" >/dev/null
   rm -f "$T/inst.sqfs"
   OFF=$(grep -abo -m1 "^# START OF DATA - DO NOT MODIFY$" "$T/fs.pf" | cut -d: -f1)
-  [ -n "$OFF" ] || { echo "ERROR: no entiendo la descripción del instalador. Usa un nombre de disco en DISK."; exit 1; }
+  [ -n "$OFF" ] || { echo "ERROR: no entiendo la descripción del instalador. Pon el disco (sda, nvme0n1...) en DISK y la MAC de la tarjeta en MAC."; exit 1; }
   head -c "$OFF" "$T/fs.pf" > "$T/cabecera"
   grep -q "^usr/bin/proxmox-fetch-answer [A-Za-z] " "$T/cabecera" \
-    || { echo "ERROR: no encuentro proxmox-fetch-answer en el instalador. Usa un nombre de disco en DISK."; exit 1; }
+    || { echo "ERROR: no encuentro proxmox-fetch-answer en el instalador. Pon el disco (sda, nvme0n1...) en DISK y la MAC de la tarjeta en MAC."; exit 1; }
   # El original pasa a .real y en su sitio va elegir-disco.sh
   sed -i "s|^usr/bin/proxmox-fetch-answer \([A-Za-z]\) |usr/bin/proxmox-fetch-answer.real \1 |" "$T/cabecera"
   cp build/elegir-disco.sh "$T/elegir-disco.sh"
