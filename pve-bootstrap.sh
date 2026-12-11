@@ -312,7 +312,31 @@ v_domain() { local re='^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]
 v_label()  { local re='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'; VMSG="Solo letras, números y guiones (ej. pve01)"; [[ $1 =~ $re ]]; }
 v_word()   { local re='^[A-Za-z0-9._-]+$'; VMSG="Solo letras, números, puntos y guiones"; [[ $1 =~ $re ]]; }
 v_user()   { local re='^[a-z_][a-z0-9_-]{0,31}$'; VMSG="Usuario Linux: minúsculas, números, - y _ (ej. admin)"; [[ $1 =~ $re ]]; }
-v_tz()     { local re='^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$'; VMSG="Zona horaria no válida (ej. Europe/Madrid o UTC)"; [[ $1 =~ $re ]]; }
+v_tz()     {
+  local re='^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$'; VMSG="Zona horaria no válida (ej. Europe/Madrid o UTC)"; [[ $1 =~ $re ]] || return 1
+  # Si este equipo tiene la base de zonas horarias, compruebo que exista (detecta erratas)
+  if [ -d /usr/share/zoneinfo ] && [ ! -f "/usr/share/zoneinfo/$1" ]; then
+    VMSG="Zona horaria desconocida (ej. Europe/Madrid, America/Mexico_City, UTC)"; return 1
+  fi
+}
+# Teclados que acepta el answer.toml de Proxmox (lista del propio instalador)
+PVE_KEYBOARDS="de de-ch dk en-gb en-us es fi fr fr-be fr-ca fr-ch hu is it jp lt mk nl no pl pt pt-br se si tr"
+lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
+v_keyboard() {
+  local k; k=$(lower "$1")
+  VMSG="Teclado no válido. Opciones: $PVE_KEYBOARDS"
+  [ "$k" = en ] && VMSG="\"en\" no existe: usa en-us (EE. UU.) o en-gb (Reino Unido)"
+  case "$k" in ''|*[!a-z-]*) return 1 ;; esac
+  case " $PVE_KEYBOARDS " in *" $k "*) return 0 ;; esac
+  return 1
+}
+v_country() {
+  local c; c=$(lower "$1")
+  VMSG="Código de país de 2 letras (ej. es, mx, ar, us)"
+  [ "$c" = uk ] && { VMSG="El código de Reino Unido es gb, no uk"; return 1; }
+  case "$c" in [a-z][a-z]) return 0 ;; esac
+  return 1
+}
 v_cidr()   { VMSG="Rango no válido (ej. 10.10.0.0/24)"; local ip="${1%/*}" p="${1#*/}"; [ "$ip" != "$1" ] && v_ip "$ip" && v_prefix "$p" || { VMSG="Rango no válido (ej. 10.10.0.0/24)"; return 1; }; }
 v_mac()    { local m; m=$(norm_mac "$1"); local re='^[0-9a-f]{12}$'; VMSG="MAC no válida (ej. 3c:ec:ef:12:34:56)"; [[ $m =~ $re ]]; }
 v_mac_auto() { [ "$1" = auto ] && return 0; v_mac "$1"; }
@@ -428,8 +452,10 @@ sec_servidor() {
   [ -z "$MAC" ] || [ "$MAC" = PENDIENTE ] && MAC="auto"
   ask MAC       "MAC de la tarjeta de red"  "$MAC"       v_mac_auto 1
   [ "$MAC" != auto ] && MAC=$(norm_mac "$MAC")
-  ask KEYBOARD  "Teclado de la consola"     "$KEYBOARD"  v_word
-  ask COUNTRY   "País (código de 2 letras)" "$COUNTRY"   v_word
+  ask KEYBOARD  "Teclado de la consola"     "$KEYBOARD"  v_keyboard
+  KEYBOARD=$(lower "$KEYBOARD")
+  ask COUNTRY   "País (código de 2 letras)" "$COUNTRY"   v_country
+  COUNTRY=$(lower "$COUNTRY")
   ask TIMEZONE  "Zona horaria"              "$TIMEZONE"  v_tz
   printf '  %s Otros discos internos: all = borrarlos y añadirlos como almacenamiento (datos1, datos2...)\n' "$WARN"
   printf '    %sno = no tocar ninguno. Nunca se toca el disco del sistema ni el pendrive.%s\n' "$D" "$N"
@@ -639,7 +665,7 @@ NODE_NAME='$NODE_NAME'
 DISK='$DISK'              # ¡SE BORRA! sda, nvme0n1... o max / min (el mayor / menor, sin USB)
 MAC='$MAC'                # tarjeta de red (ip link). auto = la primera que encuentre
 EXTRA_DISKS='$EXTRA_DISKS'    # all = borrar los demás discos y añadirlos como datos1, datos2... · vacío = no tocar
-KEYBOARD='$KEYBOARD'      # teclado de la consola: en-us, es, pt-br, de...
+KEYBOARD='$KEYBOARD'      # teclado: en-us, en-gb, es, pt-br, de... ("en" solo no vale)
 COUNTRY='$COUNTRY'        # código de país de 2 letras
 TIMEZONE='$TIMEZONE'
 
@@ -695,7 +721,7 @@ validate_all() {
   { [ -z "$MAC" ] || [ "$MAC" = PENDIENTE ]; } && MAC="auto"
   _chk NODE_NAME v_label; _chk DISK v_disk_sel 1; _chk MAC v_mac_auto
   [ "$MAC" = auto ] && printf '  %s MAC automática: se usará la primera tarjeta de red del servidor\n' "$WARN"
-  _chk KEYBOARD v_word; _chk COUNTRY v_word; _chk TIMEZONE v_tz
+  _chk KEYBOARD v_keyboard; _chk COUNTRY v_country; _chk TIMEZONE v_tz
   if v_extra "$EXTRA_DISKS"; then
     case "$EXTRA_DISKS" in all|ALL) EXTRA_DISKS="all"
       printf '  %s EXTRA_DISKS=all: se BORRARÁN los demás discos internos y se añadirán como almacenamiento\n' "$WARN" ;;
@@ -717,6 +743,7 @@ validate_all() {
   fi
   [ "$ERRS" = 1 ] && return 1
   [ "$DISK" != PENDIENTE ] && DISK=$(norm_disk "$DISK")
+  KEYBOARD=$(lower "$KEYBOARD"); COUNTRY=$(lower "$COUNTRY")
   case "$DISK" in
     max) printf '  %s Disco automático: el MAYOR del servidor (sin contar USB), se elige al instalar\n' "$WARN" ;;
     min) printf '  %s Disco automático: el MENOR del servidor (sin contar USB), se elige al instalar\n' "$WARN" ;;
