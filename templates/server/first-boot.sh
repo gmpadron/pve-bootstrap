@@ -260,6 +260,28 @@ if [ "$EXTRA_DISKS" = all ]; then
   fi
 fi
 
+# --- 5c. Entradas de arranque huérfanas (UEFI) ---------------------------------------
+# La placa base guarda en su memoria (NVRAM) entradas como "ubuntu" o "Windows Boot
+# Manager" aunque su disco ya se haya borrado. Quito solo las que apuntan a una
+# partición que ya no existe; nunca la de Proxmox, USB, red ni sistemas presentes.
+if [ -d /sys/firmware/efi ] && command -v efibootmgr >/dev/null 2>&1; then
+  step "Entradas de arranque antiguas (UEFI)"
+  removed=""
+  while IFS= read -r line; do
+    num=$(printf '%s' "$line" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p')
+    [ -n "$num" ] || continue
+    uuid=$(printf '%s' "$line" | sed -n 's/.*HD([0-9]*,GPT,\([0-9A-Fa-f-]\{36\}\),.*/\1/p' | tr 'A-F' 'a-f')
+    [ -n "$uuid" ] || continue                      # USB, red, shell UEFI...: no las toco
+    [ -e "${PARTUUID_DIR:-/dev/disk/by-partuuid}/$uuid" ] && continue   # su partición existe
+    label=$(printf '%s' "$line" | sed 's/^Boot[0-9A-Fa-f]\{4\}\*\{0,1\} *//; s/[[:space:]]*HD(.*//')
+    if efibootmgr -q -b "$num" -B >/dev/null 2>&1; then removed="$removed \"$label\""; fi
+  done <<EOF
+$(efibootmgr -v 2>/dev/null)
+EOF
+  if [ -n "$removed" ]; then ok "Quitadas entradas de arranque de discos que ya no existen:$removed"
+  else ok "Entradas de arranque UEFI en orden"; fi
+fi
+
 # --- 6. VM de Defguard ----------------------------------------------------------------
 step "VM $DEFGUARD_VMID de Defguard"
 mkdir -p /var/lib/vz/snippets
