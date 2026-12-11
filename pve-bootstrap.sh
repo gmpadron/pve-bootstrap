@@ -448,7 +448,7 @@ sec_servidor() {
   printf '    %smax = el disco más grande · min = el más pequeño (se elige solo al instalar, sin contar USB)%s\n' "$D" "$N"
   ask DISK      "Disco de instalación"      "$DISK"      v_disk_sel 1 1
   [ "$DISK" != PENDIENTE ] && DISK=$(norm_disk "$DISK")
-  printf '  %s La MAC sale en el servidor con: ip link  (auto = primera tarjeta de red)\n' "$WARN"
+  printf '  %s La MAC sale en el servidor con: ip link  (auto = la tarjeta con el cable conectado)\n' "$WARN"
   [ -z "$MAC" ] || [ "$MAC" = PENDIENTE ] && MAC="auto"
   ask MAC       "MAC de la tarjeta de red"  "$MAC"       v_mac_auto 1
   [ "$MAC" != auto ] && MAC=$(norm_mac "$MAC")
@@ -663,7 +663,7 @@ DNS='$DNS'
 # --- Servidor (answer.toml) --------------------------------------------------
 NODE_NAME='$NODE_NAME'
 DISK='$DISK'              # ¡SE BORRA! sda, nvme0n1... o max / min (el mayor / menor, sin USB)
-MAC='$MAC'                # tarjeta de red (ip link). auto = la primera que encuentre
+MAC='$MAC'                # tarjeta de red (ip link). auto = la que tenga el cable conectado
 EXTRA_DISKS='$EXTRA_DISKS'    # all = borrar los demás discos y añadirlos como datos1, datos2... · vacío = no tocar
 KEYBOARD='$KEYBOARD'      # teclado: en-us, en-gb, es, pt-br, de... ("en" solo no vale)
 COUNTRY='$COUNTRY'        # código de país de 2 letras
@@ -720,7 +720,7 @@ validate_all() {
   _chk PVE_IP v_ip; _chk PREFIX v_prefix; _chk GATEWAY v_ip; _chk DNS v_ip
   { [ -z "$MAC" ] || [ "$MAC" = PENDIENTE ]; } && MAC="auto"
   _chk NODE_NAME v_label; _chk DISK v_disk_sel 1; _chk MAC v_mac_auto
-  [ "$MAC" = auto ] && printf '  %s MAC automática: se usará la primera tarjeta de red del servidor\n' "$WARN"
+  [ "$MAC" = auto ] && printf '  %s MAC automática: se usará la tarjeta con el cable conectado (se detecta al instalar)\n' "$WARN"
   _chk KEYBOARD v_keyboard; _chk COUNTRY v_country; _chk TIMEZONE v_tz
   if v_extra "$EXTRA_DISKS"; then
     case "$EXTRA_DISKS" in all|ALL) EXTRA_DISKS="all"
@@ -785,8 +785,9 @@ derive() {
   local d="$DOMAIN"
   ENROLL_DOMAIN="$ENROLL_SUB.$d"; PANEL_DOMAIN="$PANEL_SUB.$d"; VPN_DOMAIN="$VPN_SUB.$d"
   LAN_CIDR="$(net_of "$PVE_IP" "$PREFIX")/$PREFIX"
-  # answer.toml: con "auto" el filtro queda en "*" y Proxmox usa la primera tarjeta que coincide
-  if [ "$MAC" = auto ] || [ -z "$MAC" ]; then MAC_FILTER=""; else MAC_FILTER="$MAC"; fi
+  # answer.toml: con "auto" va un marcador que elegir-disco.sh cambia por la MAC
+  # de la tarjeta con cable al instalar
+  if [ "$MAC" = auto ] || [ -z "$MAC" ]; then MAC_FILTER="PVEBOOTSTRAP-NIC"; else MAC_FILTER="$MAC"; fi
   # answer.toml: con max/min va un marcador que elegir-disco.sh cambia por el disco real al instalar
   case "$DISK" in
     max) DISK_ANSWER="PVEBOOTSTRAP-MAX"; DISK_TXT="el mayor (automático)" ;;
@@ -865,7 +866,7 @@ LAN_CIDR|Red local (calculada)|nginx (panel solo LAN)|Guardar
 NODE_NAME|Nombre del nodo|answer.toml, terraform|Guardar
 DISK|Disco donde se instala (SE BORRA): nombre o max/min|answer.toml, elegir-disco.sh|Con max/min se elige al instalar; con nombre, compruébalo con lsblk
 EXTRA_DISKS|Otros discos internos: all = borrar y añadir como datos1, datos2... · vacío = no tocar|first-boot|Comprueba que no tienen nada que quieras conservar
-MAC|MAC de la tarjeta de red (auto = la primera)|answer.toml|Con varias tarjetas, mejor ponerla (ip link)
+MAC|MAC de la tarjeta de red (auto = la que tenga cable)|answer.toml, elegir-disco.sh|Si quieres otra tarjeta, ponla (ip link)
 KEYBOARD|Teclado de la consola|answer.toml|Guardar
 COUNTRY|País|answer.toml|Guardar
 TIMEZONE|Zona horaria|answer.toml|Guardar
@@ -1027,7 +1028,7 @@ sed -i "s|@@ROOT_HASH@@|$H|" build/answer.toml
 proxmox-auto-install-assistant validate-answer build/answer.toml
 proxmox-auto-install-assistant prepare-iso "$SRC_ISO" --fetch-from iso --answer-file build/answer.toml --on-first-boot build/first-boot.sh
 if [ -n "${DISK_MODE:-}" ]; then
-  echo "Metiendo elegir-disco.sh en el instalador (disco: $DISK_MODE)..."
+  echo "Metiendo elegir-disco.sh en el instalador ($DISK_MODE)..."
   command -v unsquashfs >/dev/null 2>&1 || apt-get install -y -qq squashfs-tools >/dev/null
   # El instalador trae archivos especiales (dispositivos de overlayfs y xattrs trusted.*) que
   # no se pueden crear en disco sin permisos extra. Con "unsquashfs -pf" (squashfs-tools 4.6+)
@@ -1179,8 +1180,11 @@ do_iso() {
   local build="$PRIV/iso/build"
   rm -rf "$build"; mkdir -p "$build"; chmod 700 "$build"
   cp "$HL_DIR/server/answer.toml" "$build/answer.toml"
+  # elegir-disco.sh va dentro del instalador si hay disco max/min o MAC automática
   local disk_mode=""
-  case "$DISK" in max|min) disk_mode="$DISK"; cp "$HL_DIR/server/elegir-disco.sh" "$build/elegir-disco.sh" ;; esac
+  case "$DISK" in max|min) disk_mode="disco $DISK" ;; esac
+  case "$MAC" in auto|"") disk_mode="${disk_mode:+$disk_mode, }red automática" ;; esac
+  [ -n "$disk_mode" ] && cp "$HL_DIR/server/elegir-disco.sh" "$build/elegir-disco.sh"
   ( umask 077; printf '%s' "$rootpw" > "$build/rootpw.txt" )
   {
     printf "EMBED_NGINX='%s'\n" "$(b64 "$HL_DIR/server/nginx-defguard.conf")"
@@ -1204,7 +1208,7 @@ do_iso() {
   local rc=0
   if [ "$builder" = local ]; then
     if [ -n "$disk_mode" ] && [ "$(id -u)" != 0 ]; then
-      printf '  %s Con DISK=max/min hay que crear la ISO como root (o con Docker)\n' "$KO"; rm -rf "$build"; pause; return
+      printf '  %s Con DISK=max/min o MAC automática hay que crear la ISO como root (o con Docker)\n' "$KO"; rm -rf "$build"; pause; return
     fi
     ( export WORK="$PRIV/iso" SRC_ISO="$iso" DISK_MODE="$disk_mode"; bash -c "$ISO_BUILD_SCRIPT" ) || rc=$?
   else

@@ -15,7 +15,7 @@ source = "from-answer"
 cidr = "@@PVE_IP@@/@@PREFIX@@"
 gateway = "@@GATEWAY@@"
 dns = "@@DNS@@"
-# MAC de la tarjeta de red. "*" = la primera que encuentre el instalador
+# MAC de la tarjeta de red. PVEBOOTSTRAP-NIC = elegir-disco.sh pone la que tenga cable
 filter.ID_NET_NAME_MAC = "*@@MAC_FILTER@@"
 
 [disk-setup]
