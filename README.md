@@ -77,7 +77,8 @@ con la LAN…) y genera `infra/` directamente. `pve-bootstrap.env` está en `.gi
 
 | Opción | Efecto |
 |---|---|
-| `--config ARCHIVO` | Genera `infra/` desde el archivo, sin preguntas |
+| `--config ARCHIVO` | Valida el archivo, genera `infra/` y crea la ISO (la contraseña de root se pide al crearla) |
+| `--solo-config` | Como `--config` (o con `./pve-bootstrap.env`), pero solo genera `infra/`, sin crear la ISO |
 | `--auto` | Modo guiado con valores típicos; solo pregunta lo imprescindible |
 | `--simple` | Menús con números en vez de flechas |
 | `--no-color` | Sin colores (también `NO_COLOR=1`) |

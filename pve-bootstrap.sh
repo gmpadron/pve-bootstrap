@@ -22,12 +22,14 @@ shopt -u patsub_replacement 2>/dev/null || true
 MODE=""
 SIMPLE="${PVE_BOOTSTRAP_SIMPLE:-0}"
 CONFIG_ARG=""
+SOLO_CONFIG=0
 while [ $# -gt 0 ]; do
   arg="$1"; shift
   case "$arg" in
     --config)   CONFIG_ARG="${1:-}"; shift
                 [ -n "$CONFIG_ARG" ] || { echo "--config necesita un archivo"; exit 1; } ;;
     --config=*) CONFIG_ARG="${arg#--config=}" ;;
+    --solo-config) SOLO_CONFIG=1 ;;
     --auto)     MODE="auto" ;;
     --simple)   SIMPLE=1 ;;
     --no-color) NO_COLOR=1 ;;
@@ -35,8 +37,10 @@ while [ $# -gt 0 ]; do
       cat <<'EOF'
 pve-bootstrap.sh — Proxmox + Defguard instalados desde una sola ISO
 
-  --config F  genera la carpeta infra desde el archivo F, sin preguntas
+  --config F  valida el archivo F, genera la carpeta infra y crea la ISO
               (copia pve-bootstrap.env.example a pve-bootstrap.env y rellénalo)
+  --solo-config  como --config (o con ./pve-bootstrap.env), pero solo genera
+              la carpeta infra, sin crear la ISO
   --auto      en "Configurar", valores típicos; solo pregunta lo imprescindible
   --simple    menús con números en vez de flechas (útil en Windows)
   --no-color  sin colores (también con NO_COLOR=1)
@@ -921,32 +925,20 @@ configure_from_file() {
   generate_repo keep
 }
 
+# do_configure guided|auto: pregunta, guarda y crea la ISO de una vez
 do_configure() {
-  if [ -f "$CFG_FILE" ]; then
+  local m="${1:-guided}"
+  # Automático con pve-bootstrap.env ya existente: al guardar se reemplazaría, así que confirmo antes
+  if [ "$m" = auto ] && [ -f "$CFG_FILE" ]; then
     CUR_SECTION=""; header
-    printf '  %s Encontré %s\n\n' "$OK" "$CFG_FILE"
-    menu "¿Cómo sigo?" \
-      "Usarlo tal cual|genera todo sin preguntas" \
-      "Guiado|te pregunto partiendo de sus valores" \
-      "Volver|no cambiar nada"
-    case "$MENU_RESULT" in
-      0) configure_from_file; pause; return ;;
-      1) load_env; MODE="guided" ;;
-      *) return ;;
-    esac
-  else
-    detect_tz
-    local m="$MODE"
-    if [ -z "$m" ]; then
-      CUR_SECTION=""; header
-      printf '  %sConsejo: también puedes copiar pve-bootstrap.env.example a pve-bootstrap.env,%s\n' "$D" "$N"
-      printf '  %srellenarlo y usar --config. Así no respondes todo cada vez.%s\n\n' "$D" "$N"
-      menu "¿Cómo quieres configurarlo?" "Guiado|te pregunto cada dato" \
-        "Automático|valores típicos, solo pregunto lo imprescindible" "Volver|al menú"
-      case "$MENU_RESULT" in 0) m="guided" ;; 1) m="auto" ;; *) return ;; esac
-    fi
-    MODE="$m"
+    printf '  %s Ya existe %s\n' "$WARN" "$CFG_FILE"
+    printf '    %sAutomático lo reemplaza por valores típicos (se pierden tus datos y comentarios).%s\n\n' "$D" "$N"
+    menu "¿Lo reemplazo?" "No|cancelar, no toco nada" "Sí|reemplazarlo al guardar"
+    [ "$MENU_RESULT" = 1 ] || return
   fi
+  # En Guiado, si ya hay pve-bootstrap.env, sus valores son los predeterminados
+  if [ "$m" = guided ] && [ -f "$CFG_FILE" ]; then load_env; else detect_tz; fi
+  MODE="$m"
   local i
   for i in 1 2 3 4 5 6; do run_section "$i"; done
 
@@ -966,7 +958,18 @@ do_configure() {
   done
   MODE=""
   generate_repo
-  pause
+  do_iso
+}
+
+# "Usar pve-bootstrap.env": valida el archivo, guarda y crea la ISO
+do_from_file() {
+  if [ ! -f "$CFG_FILE" ]; then
+    CUR_SECTION=""; header
+    printf '  %s No existe %s\n' "$KO" "$CFG_FILE"
+    printf '    %scopia pve-bootstrap.env.example a pve-bootstrap.env y rellénalo%s\n' "$D" "$N"
+    pause; return
+  fi
+  if configure_from_file; then do_iso; else pause; fi
 }
 
 # --- 2. Crear la ISO ---------------------------------------------------------------
@@ -1354,26 +1357,67 @@ do_fetch() {
 main() {
   detect_os
   check_tools
-  if [ -n "$CONFIG_ARG" ]; then configure_from_file; exit $?; fi
+  # --solo-config: comportamiento antiguo, solo genera infra/ (sin ISO)
+  if [ "$SOLO_CONFIG" = 1 ]; then configure_from_file; exit $?; fi
+  # --config: valida el archivo, genera infra/ y crea la ISO
+  if [ -n "$CONFIG_ARG" ]; then
+    configure_from_file || exit 1
+    do_iso; exit $?
+  fi
   alt_on
-  if [ "$MODE" = auto ]; then do_configure; fi
+  if [ "$MODE" = auto ]; then do_configure auto; fi
   while :; do
     CUR_SECTION=""; header
     show_tools
     menu "¿Qué quieres hacer?" \
-      "Configurar|tus datos → carpeta infra" \
-      "Crear la ISO|descarga Proxmox y mete todo dentro" \
-      "Preparar mi PC|Terraform, Ansible, SSH" \
-      "Traer datos del servidor|contraseñas y token tras instalar" \
+      "Iniciar|configurar y crear la ISO" \
+      "Conectar mi PC|preparar tu PC y traer datos del servidor" \
+      "Mantenimiento|rehacer la ISO" \
       "Salir|"
     case "$MENU_RESULT" in
-      0) do_configure ;;
-      1) do_iso ;;
-      2) do_prep_pc ;;
-      3) do_fetch ;;
+      0) menu_iniciar ;;
+      1) menu_conectar ;;
+      2) menu_mantenimiento ;;
       *) alt_off; exit 0 ;;
     esac
   done
+}
+
+# Submenús del menú principal. "Volver" (o cualquier otra salida) regresa al principal
+menu_iniciar() {
+  CUR_SECTION=""; header
+  menu "¿Cómo lo configuro?" \
+    "Guiado|te pregunto cada dato, guardo y creo la ISO" \
+    "Automático|valores típicos, guardo y creo la ISO" \
+    "Usar pve-bootstrap.env|valido el archivo, guardo y creo la ISO" \
+    "Volver|al menú principal"
+  case "$MENU_RESULT" in
+    0) do_configure guided ;;
+    1) do_configure auto ;;
+    2) do_from_file ;;
+  esac
+}
+
+menu_conectar() {
+  CUR_SECTION=""; header
+  menu "¿Qué hago?" \
+    "Preparar mi PC|Terraform, Ansible, SSH" \
+    "Traer datos del servidor|contraseñas y token tras instalar" \
+    "Volver|al menú principal"
+  case "$MENU_RESULT" in
+    0) do_prep_pc ;;
+    1) do_fetch ;;
+  esac
+}
+
+menu_mantenimiento() {
+  CUR_SECTION=""; header
+  menu "¿Qué hago?" \
+    "Rehacer la ISO|con la configuración que ya existe, sin volver a configurar" \
+    "Volver|al menú principal"
+  case "$MENU_RESULT" in
+    0) do_iso ;;
+  esac
 }
 
 main "$@"
