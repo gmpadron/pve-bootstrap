@@ -287,6 +287,7 @@ for _ in $(seq 1 30); do
   sleep 3
 done
 if pct exec "$NGINX_VMID" -- bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx openssl'; then
+  pct exec "$NGINX_VMID" -- sed -i 's/^\s*# gzip_/\tgzip_/' /etc/nginx/nginx.conf
   pct exec "$NGINX_VMID" -- install -d -m 700 /etc/nginx/ssl
   if [ -n "$EMBED_FULLCHAIN" ] && [ -n "$EMBED_PRIVKEY" ]; then
     unb64 "$EMBED_FULLCHAIN" "$WORK/fullchain.pem"
