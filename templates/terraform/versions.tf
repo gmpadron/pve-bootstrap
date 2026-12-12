@@ -13,8 +13,8 @@ provider "proxmox" {
   endpoint = "https://${var.pve_ip}:8006/"
   insecure = true # certificado autofirmado de Proxmox
 
-  # El token NO va aquí. Antes de usar Terraform (desde la carpeta terraform/):
-  #   export PROXMOX_VE_API_TOKEN="$(cat ../privado/datos/proxmox_token)"
+  # El token NO va aquí. Antes de usar Terraform (desde esta carpeta):
+  #   export PROXMOX_VE_API_TOKEN="$(cat ../../privado/@@SRV_ID@@/datos/proxmox_token)"
 
   ssh {
     agent    = true

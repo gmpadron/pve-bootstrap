@@ -5,27 +5,29 @@ README). Es donde van los archivos sensibles y las descargas.
 
 ```
 privado/
-├── certs/
-│   ├── fullchain.pem        ← cópialo tú (certificado + cadena)
-│   └── privkey.pem          ← cópialo tú (clave privada, ¡secreta!)
+├── certs/                       ← tus certificados, para todos los servidores
+│   ├── fullchain.pem            (certificado + cadena)
+│   └── privkey.pem              (clave privada, ¡secreta!)
 ├── iso/
-│   ├── proxmox-ve_*.iso     ← ISO oficial (la descarga el script)
-│   └── proxmox-auto-*.iso← tu ISO automática (la crea el script)
-└── datos/
-    ├── ROOT-PASSWORD.txt    ← si dejaste que el script la generara
-    ├── INSTALACION-DATOS.md     ← lo que el servidor generó (opción 4)
-    └── proxmox_token        ← token de Terraform (opción 4)
+│   └── proxmox-ve_*.iso         ← ISO oficial (la descarga el script)
+└── NN-nombre/                   ← una carpeta por servidor (00-pve01, 01-pve02...)
+    ├── proxmox-auto-*.iso       ← su ISO automática
+    ├── certs/                   ← opcional: si este servidor usa otros certificados
+    └── datos/
+        ├── ROOT-PASSWORD.txt    ← si dejaste que el script la generara
+        ├── INSTALACION-DATOS.md ← lo que generó el servidor (Mi PC → Traer datos)
+        └── proxmox_token        ← token de Terraform (solo servidores independientes)
 ```
 
 ## Certificados
 
-Tienen que cubrir `@@ENROLL_DOMAIN@@` y `@@PANEL_DOMAIN@@`
-(un wildcard `*.@@DOMAIN@@` vale). Si no los pones, nginx arranca con uno
-**autofirmado temporal** y luego los cambias con
-`ansible-playbook playbooks/update-certs.yml`.
+Tienen que cubrir el enrollment y el panel de Defguard de cada servidor
+independiente (un wildcard `*.tudominio.com` vale). Si no los pones, nginx arranca
+con uno **autofirmado temporal** y luego los cambias con
+`ansible-playbook playbooks/update-certs.yml`. Los nodos de un cluster no los usan.
 
 ## Cuidado
 
-- La ISO generada lleva tu clave privada dentro: guarda el USB como una
+- Una ISO con certificados lleva tu clave privada dentro: guarda el USB como una
   contraseña.
 - Pasa las contraseñas a tu gestor y borra los `.txt` / `.md` cuando puedas.

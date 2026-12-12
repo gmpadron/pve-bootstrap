@@ -10,7 +10,7 @@
 
 <p><sub>Linux · macOS · Windows (Git Bash / WSL)</sub></p>
 
-<p><a href="#uso-rápido"><b>Uso</b></a> &nbsp;·&nbsp; <a href="#sin-preguntas-archivo-de-configuración"><b>Configuración</b></a> &nbsp;·&nbsp; <a href="#qué-pasa-en-el-servidor"><b>Proceso de instalación</b></a> &nbsp;·&nbsp; <a href="#seguridad"><b>Seguridad</b></a></p>
+<p><a href="#uso-rápido"><b>Uso</b></a> &nbsp;·&nbsp; <a href="#varios-servidores"><b>Varios servidores</b></a> &nbsp;·&nbsp; <a href="#sin-preguntas-archivo-de-configuración"><b>Configuración</b></a> &nbsp;·&nbsp; <a href="#qué-pasa-en-el-servidor"><b>Proceso de instalación</b></a> &nbsp;·&nbsp; <a href="#seguridad"><b>Seguridad</b></a></p>
 
 </div>
 
@@ -24,7 +24,8 @@
 |---|---|
 | **Asistente interactivo** | Interfaz de terminal con menús y validación de cada dato |
 | **Modo sin preguntas** | Un archivo `.env` y un comando. Repetible y versionable |
-| **Una sola ISO** | Descarga Proxmox VE, la verifica y añade la instalación y configuración completas |
+| **Una ISO por servidor** | Descarga Proxmox VE, la verifica y añade la instalación y configuración completas |
+| **Varios servidores** | Independientes o en cluster: un `.env` por servidor y los nodos se unen solos al cluster |
 | **Seguro por defecto** | SSH solo con clave, panel de la VPN solo en red interna, contraseñas generadas en el servidor |
 | **Listo para IaC** | Token de Terraform y playbooks de Ansible preparados para desplegar servicios |
 | **Documentado** | Al terminar genera un informe con accesos, estado de cada paso y tareas pendientes |
@@ -57,12 +58,34 @@ cd pve-bootstrap
 bash pve-bootstrap.sh
 ```
 
-| Opción del menú | Qué hace |
-|---|---|
-| **Configurar** | Pide los datos (o los lee de `pve-bootstrap.env`) y crea la carpeta `infra/` |
-| **Crear la ISO** | Descarga la última ISO oficial de Proxmox VE, la verifica (SHA256) y añade la instalación automática |
-| **Preparar mi PC** | Instala Terraform y Ansible, crea la clave SSH y añade los accesos en `~/.ssh/config` |
-| **Traer datos del servidor** | Copia las contraseñas y el token generados en el servidor y los borra de allí |
+| Menú | Opción | Qué hace |
+|---|---|---|
+| **Servidores** | Añadir servidor | Pide los datos de un servidor nuevo, lo guarda en el siguiente `.env` y crea su ISO |
+| | Editar un servidor | Vuelve a preguntar con los datos de uno que ya existe y rehace su ISO |
+| | Crear ISOs desde los .env | Valida todos los `.env` y crea la ISO de los que elijas (o de todos a la vez) |
+| **Mi PC** | Preparar mi PC | Instala Terraform y Ansible, crea la clave SSH y añade los accesos en `~/.ssh/config` |
+| | Traer datos | Copia las contraseñas y el token de cada servidor y los borra de allí |
+| | Unir nodos al cluster | Une cada nodo al cluster de su servidor principal |
+
+## Varios servidores
+
+Cada servidor tiene su propio `.env`: `pve-bootstrap.env` es el **00**,
+`pve-bootstrap-01.env` el **01**, `pve-bootstrap-02.env` el **02**… Cada uno es de
+un tipo (`TIPO`):
+
+| Tipo | Qué lleva | Para qué |
+|---|---|---|
+| `independiente` | Proxmox + Defguard + nginx, con su propio token de Terraform | Un servidor (o un sitio) que funciona solo |
+| `nodo` | Solo Proxmox (usuario, SSH, plantillas, discos) | Unirse al cluster de otro servidor (`CLUSTER=00`) |
+
+Los `.env` se comprueban entre sí (nombres e IPs repetidos, que cada nodo esté en la
+red de su principal) antes de crear cualquier ISO. Puedes preparar todos y crear las
+ISOs a la vez.
+
+Unir un nodo se hace desde tu ordenador (**Mi PC → Unir nodos al cluster**): crea el
+cluster en el principal si aún no existe, une el nodo entrando con tu clave SSH (sin
+contraseñas) y vuelve a añadir sus discos extra como `datos1-<nodo>`. Con 2 nodos
+avisa de que hace falta un tercer voto (QDevice).
 
 ## Sin preguntas: archivo de configuración
 
@@ -73,20 +96,20 @@ bash pve-bootstrap.sh --config pve-bootstrap.env
 ```
 
 Valida todos los valores (IPs en la misma red, sin duplicados, VPN sin solaparse
-con la LAN…) y genera `infra/` directamente. `pve-bootstrap.env` está en `.gitignore`.
+con la LAN…) y genera `infra/` directamente. Los `.env` están en `.gitignore`.
 
 | Opción | Efecto |
 |---|---|
-| `--config ARCHIVO` | Valida el archivo, genera `infra/` y crea la ISO (la contraseña de root se pide al crearla) |
-| `--solo-config` | Como `--config` (o con `./pve-bootstrap.env`), pero solo genera `infra/`, sin crear la ISO |
-| `--auto` | Modo guiado con valores típicos; solo pregunta lo imprescindible |
+| `--config ARCHIVO` | Valida ese `.env` (y que no choque con los demás), genera su carpeta y crea su ISO |
+| `--solo-config` | Valida todos los `.env` (o solo el de `--config`) y regenera `infra/`, sin crear ISOs |
+| `--auto` | Añadir servidor con valores típicos; solo pregunta lo imprescindible |
 | `--simple` | Menús con números en vez de flechas |
 | `--no-color` | Sin colores (también `NO_COLOR=1`) |
 
 ## Qué pasa en el servidor
 
 Al terminar la instalación, el *first-boot hook* de Proxmox ejecuta
-`server/first-boot.sh` una sola vez:
+`first-boot.sh` una sola vez. En un servidor independiente:
 
 1. Activa el repositorio `pve-no-subscription` y actualiza el sistema
 2. Crea el usuario administrador (sudo y web de Proxmox) y deja SSH solo con clave
@@ -97,6 +120,9 @@ Al terminar la instalación, el *first-boot hook* de Proxmox ejecuta
 7. Comprueba que todos los servicios responden
 8. Escribe `/root/INSTALACION-DATOS.md` con contraseñas, token, estado y pasos pendientes
 
+En un nodo solo se hacen los pasos 1, 2 y 4 (y los discos extra): los usuarios, el
+token, Defguard y nginx son los del servidor principal.
+
 Las contraseñas se generan **en el servidor**, nunca en tu ordenador ni en la ISO.
 El registro completo queda en `/var/log/pve-bootstrap.log`.
 
@@ -104,13 +130,18 @@ El registro completo queda en `/var/log/pve-bootstrap.log`.
 
 ```
 infra/
-├── server/        contenido de la ISO (answer.toml, first-boot.sh, nginx, cloud-init)
-├── terraform/     provider configurado y ejemplo de VM
-├── ansible/       update-certs.yml, actualizar.yml
-├── privado/       certificados, ISOs, contraseñas y datos (en .gitignore)
-├── pve-bootstrap.env
-├── VARIABLES.md   referencia de todas las variables
-└── README.md      pasos concretos con tus valores
+├── servidores/
+│   ├── 00-pve01/      contenido de su ISO, su README, VARIABLES.md y copia del .env
+│   └── 01-pve02/
+├── terraform/
+│   └── 00-pve01/      un Terraform (y un estado) por servidor independiente;
+│                      los nodos de un cluster se gestionan desde el de su principal
+├── ansible/           inventario con todos los servidores, update-certs.yml, actualizar.yml
+├── privado/           en .gitignore
+│   ├── certs/         tus certificados (para todos)
+│   ├── iso/           la ISO oficial descargada
+│   └── 00-pve01/      su ISO automática y sus datos (contraseñas, token)
+└── README.md          lista de servidores
 ```
 
 `infra/` puede usarse como repositorio privado de tu infraestructura: su
@@ -120,8 +151,8 @@ infra/
 
 - La ISO incluye la clave privada de tus certificados: guarda el USB como una contraseña.
 - El panel de Defguard solo es accesible desde la LAN y la VPN; solo el enrollment es público.
-- `INSTALACION-DATOS.md` contiene contraseñas: tráelo con la opción 4 y bórralo del servidor.
-- Revisa `infra/server/first-boot.sh` antes de crear la ISO: es exactamente lo que se ejecutará.
+- `INSTALACION-DATOS.md` contiene contraseñas: tráelo con **Mi PC → Traer datos** y bórralo del servidor.
+- Revisa `infra/servidores/NN-nombre/first-boot.sh` antes de crear la ISO: es exactamente lo que se ejecutará.
 
 ## Después de instalar
 

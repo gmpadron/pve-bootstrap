@@ -2,10 +2,11 @@
 # =============================================================================
 #  pve-bootstrap.sh — Proxmox + Defguard instalados desde una sola ISO
 #
-#  1. Configurar        crea la carpeta ./infra con tus datos
-#  2. Crear la ISO      descarga Proxmox y mete dentro el primer arranque
-#  3. Preparar mi PC    Terraform, Ansible y clave SSH
-#  4. Traer datos       copia /root/INSTALACION-DATOS.md del servidor a privado/
+#  Servidores   uno o varios: pve-bootstrap.env es el 00, pve-bootstrap-01.env el 01...
+#               cada uno es independiente (con su Defguard y nginx) o un nodo
+#               que se une al cluster de otro. Crea la ISO de cada uno.
+#  Mi PC        Terraform, Ansible y SSH · traer los datos de cada servidor
+#               tras instalar · unir los nodos a su cluster
 #
 #  Funciona en Linux, macOS (bash 3.2) y Windows (Git Bash o WSL).
 #  No usa sudo sin preguntarte y solo escribe en ./infra (y en ~/.ssh si le
@@ -16,7 +17,7 @@
 #  Licencia MIT. https://github.com/<tu-usuario>/pve-bootstrap
 # =============================================================================
 
-VERSION="2.0"
+VERSION="3.0"
 shopt -u patsub_replacement 2>/dev/null || true
 
 MODE=""
@@ -37,16 +38,18 @@ while [ $# -gt 0 ]; do
       cat <<'EOF'
 pve-bootstrap.sh — Proxmox + Defguard instalados desde una sola ISO
 
-  --config F  valida el archivo F, genera la carpeta infra y crea la ISO
+  --config F  valida el archivo F (y que no choque con los demás .env),
+              genera su carpeta en infra y crea su ISO
               (copia pve-bootstrap.env.example a pve-bootstrap.env y rellénalo)
-  --solo-config  como --config (o con ./pve-bootstrap.env), pero solo genera
-              la carpeta infra, sin crear la ISO
-  --auto      en "Configurar", valores típicos; solo pregunta lo imprescindible
+  --solo-config  valida TODOS los .env (o solo F con --config) y regenera
+              infra, sin crear ninguna ISO
+  --auto      añadir servidor con valores típicos; solo pregunta lo imprescindible
   --simple    menús con números en vez de flechas (útil en Windows)
   --no-color  sin colores (también con NO_COLOR=1)
 
+Varios servidores: pve-bootstrap.env es el 00, pve-bootstrap-01.env el 01...
 Todo se guarda en ./infra. Lo privado (certificados, ISOs, contraseñas,
-datos del servidor) va en ./infra/privado, que está en .gitignore.
+datos de los servidores) va en ./infra/privado, que está en .gitignore.
 EOF
       exit 0 ;;
     *) printf 'Opción desconocida: %s (usa --help)\n' "$arg"; exit 1 ;;
@@ -58,6 +61,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TPL_DIR="$SCRIPT_DIR/templates"
 CFG_FILE="$(pwd)/pve-bootstrap.env"
 [ -n "$CONFIG_ARG" ] && case "$CONFIG_ARG" in /*) CFG_FILE="$CONFIG_ARG" ;; *) CFG_FILE="$(pwd)/$CONFIG_ARG" ;; esac
+# Carpeta donde están los .env: pve-bootstrap.env (servidor 00), pve-bootstrap-01.env (01)...
+CFG_DIR="$(dirname "$CFG_FILE")"
 HL_DIR="$(pwd)/infra"
 PRIV="$HL_DIR/privado"
 
@@ -158,7 +163,7 @@ show_tools() {
 }
 
 # --- Interfaz ------------------------------------------------------------------
-SECTIONS="configurar · iso · mi pc · datos"
+SECTIONS="servidores · mi pc"
 CONFIG_SECTIONS="red servidor servicios dominios vpn usuario"
 CUR_SECTION=""
 
@@ -176,7 +181,7 @@ header() {
     "$G" "$B" "$N" "$pad" '' "$D" "$right" "$N"
   printf '%s●%s %s · bash %s · %s\n' "$G" "$N" "$OS_NAME" "$BASH_SHORT" "$tools_txt"
   printf '%s%s%s\n' "$G" "$LINE" "$N"
-  local s out="" sep="" list="$SECTIONS"
+  local s out="${SRV_ID:+$SRV_ID · }" sep="" list="$SECTIONS"
   [ -n "$CUR_SECTION" ] && list="$CONFIG_SECTIONS"
   [ -z "$CUR_SECTION" ] && { printf '%s%s%s\n\n' "$D" "$SECTIONS" "$N"; return; }
   for s in $list; do
@@ -430,9 +435,16 @@ ask() {
 }
 
 # --- Secciones -------------------------------------------------------------------
+# Un nodo no tiene nginx, Defguard ni VPN propios: solo red, servidor, dominio y usuario
+SEC_LIST="1 2 3 4 5 6"; SEC_POS=1
+set_sections() {
+  if [ "$TIPO" = nodo ]; then SEC_LIST="1 2 4 6"; CONFIG_SECTIONS="red servidor dominios usuario"
+  else SEC_LIST="1 2 3 4 5 6"; CONFIG_SECTIONS="red servidor servicios dominios vpn usuario"; fi
+}
+secn() { echo "$SEC_POS/$(echo $SEC_LIST | wc -w | tr -d ' ')"; }
 sec_red() {
   CUR_SECTION="red"; header
-  printf '  %sRed local del servidor%s  %s1/6%s\n\n' "$B" "$N" "$D" "$N"
+  printf '  %sRed local del servidor%s  %s%s%s\n\n' "$B" "$N" "$D" "$(secn)" "$N"
   ask PVE_IP  "IP del host Proxmox"          "$PVE_IP"  v_ip
   ask PREFIX  "Máscara (24 = 255.255.255.0)" "$PREFIX"  v_prefix
   [ -z "$GATEWAY" ] && GATEWAY="$(first3 "$PVE_IP").1"
@@ -442,7 +454,7 @@ sec_red() {
 
 sec_servidor() {
   CUR_SECTION="servidor"; header
-  printf '  %sServidor%s  %s2/6%s\n\n' "$B" "$N" "$D" "$N"
+  printf '  %sServidor%s  %s%s%s\n\n' "$B" "$N" "$D" "$(secn)" "$N"
   ask NODE_NAME "Nombre del nodo"           "$NODE_NAME" v_label
   printf '  %s El disco se %sBORRA ENTERO%s al instalar. Míralo en el servidor con: lsblk\n' "$WARN" "$Y" "$N"
   printf '    %smax = el disco más grande · min = el más pequeño (se elige solo al instalar, sin contar USB)%s\n' "$D" "$N"
@@ -466,7 +478,7 @@ sec_servidor() {
 
 sec_servicios() {
   CUR_SECTION="servicios"; header
-  printf '  %sCT de nginx y VM de Defguard%s  %s3/6%s\n\n' "$B" "$N" "$D" "$N"
+  printf '  %sCT de nginx y VM de Defguard%s  %s%s%s\n\n' "$B" "$N" "$D" "$(secn)" "$N"
   printf '  %s Usa IPs fuera del rango DHCP de tu router\n' "$WARN"
   [ -z "$NGINX_IP" ]    && NGINX_IP="$(first3 "$PVE_IP").201"
   [ -z "$DEFGUARD_IP" ] && DEFGUARD_IP="$(first3 "$PVE_IP").202"
@@ -480,8 +492,10 @@ sec_servicios() {
 
 sec_dominios() {
   CUR_SECTION="dominios"; header
-  printf '  %sDominios%s  %s4/6%s\n\n' "$B" "$N" "$D" "$N"
+  printf '  %sDominios%s  %s%s%s\n\n' "$B" "$N" "$D" "$(secn)" "$N"
   ask DOMAIN     "Tu dominio"                           "$DOMAIN"     v_domain 1 1
+  # Un nodo solo usa el dominio para su nombre completo (pve02.midominio.com)
+  [ "$TIPO" = nodo ] && return
   ask ENROLL_SUB "Subdominio del enrollment (público)"  "$ENROLL_SUB" v_label
   ask PANEL_SUB  "Subdominio del panel (solo LAN/VPN)"  "$PANEL_SUB"  v_label
   ask VPN_SUB    "Subdominio del endpoint VPN"          "$VPN_SUB"    v_label
@@ -489,7 +503,7 @@ sec_dominios() {
 
 sec_vpn() {
   CUR_SECTION="vpn"; header
-  printf '  %sVPN (WireGuard)%s  %s5/6%s\n\n' "$B" "$N" "$D" "$N"
+  printf '  %sVPN (WireGuard)%s  %s%s%s\n\n' "$B" "$N" "$D" "$(secn)" "$N"
   ask VPN_CIDR "Rango de la VPN"      "$VPN_CIDR" v_cidr
   VPN_CIDR="$(net_of "${VPN_CIDR%/*}" "${VPN_CIDR#*/}")/${VPN_CIDR#*/}"
   ask WG_PORT  "Puerto UDP WireGuard" "$WG_PORT"  v_port
@@ -497,7 +511,7 @@ sec_vpn() {
 
 sec_usuario() {
   CUR_SECTION="usuario"; header
-  printf '  %sUsuario, SSH y certificados%s  %s6/6%s\n\n' "$B" "$N" "$D" "$N"
+  printf '  %sUsuario, SSH y certificados%s  %s%s%s\n\n' "$B" "$N" "$D" "$(secn)" "$N"
   ask ADMIN_USER  "Usuario no-root"  "$ADMIN_USER"  v_user
   ask ADMIN_EMAIL "Email del admin"  "$ADMIN_EMAIL" v_email 1 1
   if [ -z "$SSH_PUB_PATH" ]; then
@@ -566,17 +580,30 @@ check_tools() {
 
 mark() { if [ "$2" = 1 ]; then printf '  %s %s\n' "$OK" "$1"; else printf '  %s %s  %s%s%s\n' "$WARN" "$1" "$D" "$3" "$N"; fi; }
 
-show_tools() {
-  printf '  %sEstado%s\n' "$B" "$N"
-  local c=0
-  [ -f "$CFG_FILE" ] && [ -f "$HL_DIR/server/first-boot.sh" ] && c=1
-  mark "Configuración (pve-bootstrap.env + infra/)" "$c" "aún no: empieza por Configurar"
-  c=0; [ -f "$PRIV/certs/fullchain.pem" ] && [ -f "$PRIV/certs/privkey.pem" ] && c=1
+show_status() {
+  printf '  %sServidores%s\n' "$B" "$N"
+  local info num tipo cl node ip pfx ngx dg id adm sp t st all
+  info=$(all_info)
+  if [ -z "$info" ]; then
+    printf '  %s Aún no hay ninguno: empieza por %sServidores → Añadir servidor%s\n' "$WARN" "$B" "$N"
+  else
+    while IFS='|' read -r num tipo cl node ip pfx ngx dg id adm; do
+      [ -n "$num" ] || continue
+      sp="$PRIV/$id"; all=1
+      t="indep."; [ "$tipo" = nodo ] && t="nodo de $cl"
+      if ls "$sp"/proxmox-auto-*.iso >/dev/null 2>&1; then st="ISO $OK"; else st="ISO ${D}–${N}"; all=0; fi
+      if [ -f "$sp/datos/INSTALACION-DATOS.md" ]; then st="$st · datos $OK"; else st="$st · datos ${D}–${N}"; all=0; fi
+      if [ "$tipo" = nodo ]; then
+        if [ -f "$sp/datos/EN-CLUSTER" ]; then st="$st · cluster $OK"; else st="$st · cluster ${D}–${N}"; all=0; fi
+      fi
+      if [ "$all" = 1 ]; then printf '  %s ' "$OK"; else printf '  %s ' "$WARN"; fi
+      printf '%s %s %s  %s\n' "$(pad "$id" 10)" "$(pad "$ip" 15)" "$(pad "$t" 10)" "$st"
+    done <<EOF
+$info
+EOF
+  fi
+  local c=0; [ -f "$PRIV/certs/fullchain.pem" ] && [ -f "$PRIV/certs/privkey.pem" ] && c=1
   mark "Certificados en privado/certs" "$c" "opcional: sin ellos, autofirmado temporal"
-  c=0; ls "$PRIV"/iso/proxmox-auto-*.iso >/dev/null 2>&1 && c=1
-  mark "ISO automática" "$c" "aún no creada"
-  c=0; [ -f "$PRIV/datos/proxmox_token" ] && c=1
-  mark "Datos del servidor" "$c" "después de instalar"
   echo
 }
 
@@ -596,14 +623,18 @@ wait_until() {
 }
 
 # --- Valores por defecto -----------------------------------------------------------
-PVE_IP="192.168.1.200"; PREFIX="24"; GATEWAY=""; DNS="1.1.1.1"
-NODE_NAME="pve01"; DISK=""; MAC=""; EXTRA_DISKS=""; KEYBOARD="en-us"; COUNTRY="us"; TIMEZONE="UTC"
-NGINX_IP=""; DEFGUARD_IP=""; NGINX_VMID="100"; DEFGUARD_VMID="110"; DATASTORE="local-lvm"; BRIDGE="vmbr0"
-DOMAIN=""; ENROLL_SUB="enroll"; PANEL_SUB="defguard"; VPN_SUB="vpn"
-VPN_CIDR="10.10.0.0/24"; WG_PORT="51820"
-ADMIN_USER="admin"; ADMIN_EMAIL=""; SSH_PUB_PATH=""; SSH_PUB_KEY="PENDIENTE"
+set_defaults() {
+  TIPO="independiente"; CLUSTER=""
+  PVE_IP="192.168.1.200"; PREFIX="24"; GATEWAY=""; DNS="1.1.1.1"
+  NODE_NAME="pve01"; DISK=""; MAC=""; EXTRA_DISKS=""; KEYBOARD="en-us"; COUNTRY="us"; TIMEZONE="UTC"
+  NGINX_IP=""; DEFGUARD_IP=""; NGINX_VMID="100"; DEFGUARD_VMID="110"; DATASTORE="local-lvm"; BRIDGE="vmbr0"
+  DOMAIN=""; ENROLL_SUB="enroll"; PANEL_SUB="defguard"; VPN_SUB="vpn"
+  VPN_CIDR="10.10.0.0/24"; WG_PORT="51820"
+  ADMIN_USER="admin"; ADMIN_EMAIL=""; SSH_PUB_PATH=""; SSH_PUB_KEY="PENDIENTE"
+}
+set_defaults
 
-ENV_VARS="PVE_IP PREFIX GATEWAY DNS NODE_NAME DISK EXTRA_DISKS MAC KEYBOARD COUNTRY TIMEZONE NGINX_IP DEFGUARD_IP
+ENV_VARS="TIPO CLUSTER PVE_IP PREFIX GATEWAY DNS NODE_NAME DISK EXTRA_DISKS MAC KEYBOARD COUNTRY TIMEZONE NGINX_IP DEFGUARD_IP
 NGINX_VMID DEFGUARD_VMID DATASTORE BRIDGE DOMAIN ENROLL_SUB PANEL_SUB VPN_SUB VPN_CIDR WG_PORT
 ADMIN_USER ADMIN_EMAIL SSH_PUB_KEY SSH_PUB_PATH"
 
@@ -628,17 +659,121 @@ agent_key() {
 
 # Clave pública sin preguntar: SSH_PUB_KEY > archivo SSH_PUB_PATH > agente SSH
 load_ssh_key() {
-  if [ -n "$SSH_PUB_KEY" ] && [ "$SSH_PUB_KEY" != PENDIENTE ]; then SSH_KEY_SRC="pve-bootstrap.env"; return; fi
+  if [ -n "$SSH_PUB_KEY" ] && [ "$SSH_PUB_KEY" != PENDIENTE ]; then SSH_KEY_SRC="$(basename "$CFG_FILE")"; return; fi
   local real; real=$(expand_path "${SSH_PUB_PATH:-~/.ssh/id_ed25519.pub}")
   if [ -f "$real" ]; then SSH_PUB_KEY=$(head -n 1 "$real" | tr -d '\r'); SSH_KEY_SRC="$SSH_PUB_PATH"
   elif agent_key; then SSH_KEY_SRC="agente SSH"
   else SSH_PUB_KEY="PENDIENTE"; SSH_KEY_SRC=""; fi
 }
 
-# Carga pve-bootstrap.env sin ejecutarlo: solo CLAVE=valor con claves conocidas
+# --- Varios servidores ---------------------------------------------------------------
+# pve-bootstrap.env es el servidor 00, pve-bootstrap-01.env el 01, y así hasta el 99.
+# Cada uno tiene su carpeta NN-nombre en infra/servidores, infra/terraform e infra/privado.
+env_num() {
+  local b="${1##*/}"
+  case "$b" in
+    pve-bootstrap.env) echo 00 ;;
+    pve-bootstrap-[0-9][0-9].env) b="${b#pve-bootstrap-}"; echo "${b%.env}" ;;
+  esac
+}
+env_file() { if [ "$1" = 00 ]; then echo "$CFG_DIR/pve-bootstrap.env"; else echo "$CFG_DIR/pve-bootstrap-$1.env"; fi; }
+env_files() {
+  local f
+  [ -f "$CFG_DIR/pve-bootstrap.env" ] && echo "$CFG_DIR/pve-bootstrap.env"
+  for f in "$CFG_DIR"/pve-bootstrap-[0-9][0-9].env; do [ -f "$f" ] && echo "$f"; done
+}
+next_num() {
+  local i=0 n
+  while [ "$i" -le 99 ]; do
+    n=$(printf '%02d' "$i"); [ -f "$(env_file "$n")" ] || { echo "$n"; return 0; }
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# Rutas del servidor actual (CFG_FILE). load_env lo llama; vuelve a llamarlo si cambias NODE_NAME
+set_server() {
+  local f="${1:-$CFG_FILE}"
+  SRV_NUM=$(env_num "$f"); [ -n "$SRV_NUM" ] || SRV_NUM="00"
+  SRV_ID="$SRV_NUM-$NODE_NAME"
+  SRV_DIR="$HL_DIR/servidores/$SRV_ID"
+  SRV_PRIV="$PRIV/$SRV_ID"
+  TF_DIR="$HL_DIR/terraform/$SRV_ID"
+}
+
+# Si cambiaste el nombre del nodo, sus carpetas (NN-nombre) se renombran en vez de duplicarse
+fix_srv_dirs() {
+  local base d
+  for base in "$HL_DIR/servidores" "$HL_DIR/terraform" "$PRIV"; do
+    for d in "$base/$SRV_NUM"-*; do
+      [ -d "$d" ] && [ "$d" != "$base/$SRV_ID" ] && [ ! -e "$base/$SRV_ID" ] && mv "$d" "$base/$SRV_ID"
+    done
+  done
+}
+
+# Datos básicos de un .env, sin tocar la configuración cargada:
+#   NUM|TIPO|CLUSTER|NODE_NAME|PVE_IP|PREFIX|NGINX_IP|DEFGUARD_IP|ID|ADMIN_USER
+env_info() {
+  ( load_env "$1" nokey >/dev/null 2>&1 || exit 0
+    [ -z "$NGINX_IP" ] && NGINX_IP="$(first3 "$PVE_IP").201"
+    [ -z "$DEFGUARD_IP" ] && DEFGUARD_IP="$(first3 "$PVE_IP").202"
+    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$SRV_NUM" "$TIPO" "$CLUSTER" "$NODE_NAME" \
+      "$PVE_IP" "$PREFIX" "$NGINX_IP" "$DEFGUARD_IP" "$SRV_ID" "$ADMIN_USER" )
+}
+all_info() { local f; env_files | while IFS= read -r f; do env_info "$f"; done; }
+env_id() { all_info | awk -F'|' -v n="$1" '$1==n {print $9}'; }
+# Nodos de un cluster: el principal y los nodos que apuntan a él
+cluster_members() { all_info | awk -F'|' -v c="$1" '$1==c || ($2=="nodo" && $3==c) {print $4}'; }
+
+# Comprueba los .env entre sí: nombres e IPs repetidos, y que cada nodo apunte a un
+# servidor independiente de su misma red. Devuelve 1 si hay errores.
+check_envs() {
+  local info dup bad=0 num tipo cl node ip pfx ngx dg id adm pinfo ptipo pip ppfx pid padm
+  info=$(all_info)
+  [ -n "$info" ] || return 0
+  dup=$(printf '%s\n' "$info" | cut -d'|' -f4 | tr 'A-Z' 'a-z' | sort | uniq -d)
+  [ -n "$dup" ] && { printf '  %s Nombre de nodo repetido en varios .env: %s\n' "$KO" "$(echo $dup)"; bad=1; }
+  dup=$(printf '%s\n' "$info" | awk -F'|' '{print $5; if ($2 != "nodo") {print $7; print $8}}' | sort | uniq -d)
+  [ -n "$dup" ] && { printf '  %s IP repetida en varios .env: %s\n' "$KO" "$(echo $dup)"; bad=1; }
+  while IFS='|' read -r num tipo cl node ip pfx ngx dg id adm; do
+    [ "$tipo" = nodo ] || continue
+    pinfo=$(printf '%s\n' "$info" | awk -F'|' -v c="$cl" '$1==c')
+    if [ -z "$cl" ] || [ -z "$pinfo" ]; then
+      printf '  %s %s es un nodo, pero CLUSTER=%s no es ningún .env\n' "$KO" "$id" "${cl:-(vacío)}"; bad=1; continue
+    fi
+    IFS='|' read -r _ ptipo _ _ pip ppfx _ _ pid padm <<EOF
+$pinfo
+EOF
+    if [ "$ptipo" = nodo ]; then
+      printf '  %s %s se une a %s, que es otro nodo: CLUSTER tiene que ser un servidor independiente\n' "$KO" "$id" "$pid"; bad=1; continue
+    fi
+    if v_ip "$ip" && v_ip "$pip" && v_prefix "$ppfx" && [ "$(net_of "$ip" "$ppfx")" != "$(net_of "$pip" "$ppfx")" ]; then
+      printf '  %s %s (%s) no está en la red de %s (%s/%s): un cluster necesita la misma red\n' "$KO" "$id" "$ip" "$pid" "$pip" "$ppfx"; bad=1
+    fi
+    [ "$adm" != "$padm" ] && printf '  %s %s usa el usuario %s y %s usa %s: en el cluster mandan los usuarios de %s\n' \
+      "$WARN" "$id" "$adm" "$pid" "$padm" "$pid"
+  done <<EOF
+$info
+EOF
+  return $bad
+}
+
+# Primera IP libre después de $1 que no use ningún .env ni esté en la lista $2
+free_ip() {
+  local n used="$2 $(all_info | awk -F'|' '{printf "%s %s %s ", $5, $7, $8}')" ip
+  n=$(ip_to_int "$1")
+  while :; do
+    n=$((n + 1)); ip=$(int_to_ip "$n")
+    case " $used " in *" $ip "*) ;; *) echo "$ip"; return ;; esac
+  done
+}
+
+# Carga pve-bootstrap.env sin ejecutarlo: solo CLAVE=valor con claves conocidas.
+# load_env ARCHIVO [nokey]: nokey = no buscar la clave SSH en el agente
 load_env() {
   local f="${1:-$CFG_FILE}" line k v
   [ -f "$f" ] || return 1
+  set_defaults
   SSH_PUB_KEY=""
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
@@ -653,19 +788,27 @@ load_env() {
     esac
     case " $(echo $ENV_VARS) " in *" $k "*) printf -v "$k" '%s' "$v" ;; esac
   done < "$f"
-  load_ssh_key
+  [ -z "$TIPO" ] && TIPO="independiente"
+  # El archivo cargado pasa a ser el servidor actual
+  CFG_FILE="$f"; set_server "$f"
+  [ "${2:-}" = nokey ] || load_ssh_key
   return 0
 }
 
 save_env() {
-  local f="$1"
-  cat > "$f" <<EOF
+  local f="$1" name; name=$(basename "$(env_file "$SRV_NUM")")
+  {
+  cat <<EOF
 # =============================================================================
-#  pve-bootstrap.env — configuración de pve-bootstrap.sh
+#  $name — servidor $SRV_NUM de pve-bootstrap.sh
+#  pve-bootstrap.env es el 00, pve-bootstrap-01.env el 01, y así.
 #  Generado el $GEN_DATE. Sin secretos (las contraseñas se generan en el servidor).
-#  Úsalo así:  bash pve-bootstrap.sh --config pve-bootstrap.env
 #  ⚠️  Tiene datos de tu red: no lo subas a un repo público.
 # =============================================================================
+
+# --- Tipo --------------------------------------------------------------------
+TIPO='$TIPO'              # independiente = con su Defguard y nginx · nodo = solo Proxmox, se une a un cluster
+CLUSTER='$CLUSTER'        # solo nodos: número del servidor al que se une (00 = pve-bootstrap.env)
 
 # --- Red local ---------------------------------------------------------------
 PVE_IP='$PVE_IP'          # IP fija del host Proxmox (fuera del rango DHCP)
@@ -681,6 +824,9 @@ EXTRA_DISKS='$EXTRA_DISKS'    # all = borrar los demás discos y añadirlos como
 KEYBOARD='$KEYBOARD'      # teclado: en-us, en-gb, es, pt-br, de... ("en" solo no vale)
 COUNTRY='$COUNTRY'        # código de país de 2 letras
 TIMEZONE='$TIMEZONE'
+EOF
+  if [ "$TIPO" != nodo ]; then
+  cat <<EOF
 
 # --- nginx y Defguard --------------------------------------------------------
 NGINX_IP='$NGINX_IP'
@@ -689,9 +835,15 @@ NGINX_VMID='$NGINX_VMID'
 DEFGUARD_VMID='$DEFGUARD_VMID'
 DATASTORE='$DATASTORE'
 BRIDGE='$BRIDGE'
+EOF
+  fi
+  cat <<EOF
 
 # --- Dominios ----------------------------------------------------------------
 DOMAIN='$DOMAIN'
+EOF
+  if [ "$TIPO" != nodo ]; then
+  cat <<EOF
 ENROLL_SUB='$ENROLL_SUB'  # enrollment público  -> enroll.<dominio>
 PANEL_SUB='$PANEL_SUB'    # panel solo LAN/VPN  -> defguard.<dominio>
 VPN_SUB='$VPN_SUB'        # endpoint WireGuard  -> vpn.<dominio>
@@ -699,6 +851,9 @@ VPN_SUB='$VPN_SUB'        # endpoint WireGuard  -> vpn.<dominio>
 # --- VPN ---------------------------------------------------------------------
 VPN_CIDR='$VPN_CIDR'      # no debe solaparse con tu LAN
 WG_PORT='$WG_PORT'
+EOF
+  fi
+  cat <<EOF
 
 # --- Usuario -----------------------------------------------------------------
 ADMIN_USER='$ADMIN_USER'
@@ -707,7 +862,11 @@ ADMIN_EMAIL='$ADMIN_EMAIL'
 SSH_PUB_KEY='$SSH_PUB_KEY'
 SSH_PUB_PATH='$SSH_PUB_PATH'
 EOF
+  } > "$f"
 }
+
+v_tipo() { VMSG="Escribe independiente o nodo"; case "$1" in independiente|nodo) return 0 ;; esac; return 1; }
+v_num2() { local re='^[0-9][0-9]$'; VMSG="Número de 2 cifras del servidor al que se une (00 = pve-bootstrap.env)"; [[ $1 =~ $re ]]; }
 
 # Valida todo sin preguntar (modo --config). Devuelve 1 si hay errores.
 validate_all() {
@@ -730,6 +889,8 @@ validate_all() {
     fi
     "$fn" "$val" || { printf '  %s %s=%s → %s\n' "$KO" "$var" "$val" "$VMSG"; ERRS=1; }
   }
+  _chk TIPO v_tipo
+  [ "$TIPO" = nodo ] && _chk CLUSTER v_num2
   _chk PVE_IP v_ip; _chk PREFIX v_prefix; _chk GATEWAY v_ip; _chk DNS v_ip
   { [ -z "$MAC" ] || [ "$MAC" = PENDIENTE ]; } && MAC="auto"
   _chk NODE_NAME v_label; _chk DISK v_disk_sel 1; _chk MAC v_mac_auto
@@ -742,10 +903,13 @@ validate_all() {
   else
     printf '  %s EXTRA_DISKS=%s → %s\n' "$KO" "$EXTRA_DISKS" "$VMSG"; ERRS=1
   fi
-  _chk NGINX_IP v_ip; _chk DEFGUARD_IP v_ip; _chk NGINX_VMID v_vmid; _chk DEFGUARD_VMID v_vmid
-  _chk DATASTORE v_word; _chk BRIDGE v_word
-  _chk DOMAIN v_domain 1; _chk ENROLL_SUB v_label; _chk PANEL_SUB v_label; _chk VPN_SUB v_label
-  _chk VPN_CIDR v_cidr; _chk WG_PORT v_port
+  _chk DOMAIN v_domain 1
+  if [ "$TIPO" != nodo ]; then
+    _chk NGINX_IP v_ip; _chk DEFGUARD_IP v_ip; _chk NGINX_VMID v_vmid; _chk DEFGUARD_VMID v_vmid
+    _chk DATASTORE v_word; _chk BRIDGE v_word
+    _chk ENROLL_SUB v_label; _chk PANEL_SUB v_label; _chk VPN_SUB v_label
+    _chk VPN_CIDR v_cidr; _chk WG_PORT v_port
+  fi
   _chk ADMIN_USER v_user; _chk ADMIN_EMAIL v_email 1
   if [ "$SSH_PUB_KEY" = PENDIENTE ]; then
     printf '  %s Sin clave SSH: ni SSH_PUB_KEY, ni %s, ni agente SSH (queda PENDIENTE)\n' "$WARN" "$SSH_PUB_PATH"
@@ -762,7 +926,8 @@ validate_all() {
     min) printf '  %s Disco automático: el MENOR del servidor (sin contar USB), se elige al instalar\n' "$WARN" ;;
   esac
   [ "$MAC" != auto ] && MAC=$(norm_mac "$MAC")
-  VPN_CIDR="$(net_of "${VPN_CIDR%/*}" "${VPN_CIDR#*/}")/${VPN_CIDR#*/}"
+  [ "$TIPO" != nodo ] && VPN_CIDR="$(net_of "${VPN_CIDR%/*}" "${VPN_CIDR#*/}")/${VPN_CIDR#*/}"
+  set_server
   derive
   cross_check
   [ "$ISSUES" = 1 ] && ERRS=1
@@ -775,14 +940,20 @@ esac; }
 
 cross_check() {
   ISSUES=0
-  local lan m ip name dup vnet vp small
+  local lan m ip name dup vnet vp small names="GATEWAY NGINX_IP DEFGUARD_IP"
+  [ "$TIPO" = nodo ] && names="GATEWAY"
   lan=$(net_of "$PVE_IP" "$PREFIX"); m=$(mask_int "$PREFIX")
-  for name in GATEWAY NGINX_IP DEFGUARD_IP; do
+  for name in $names; do
     ip="${!name}"
     if [ "$(( $(ip_to_int "$ip") & m ))" -ne "$(ip_to_int "$lan")" ]; then
       printf '  %s %s (%s) no está en la red %s/%s\n' "$KO" "$name" "$ip" "$lan" "$PREFIX"; ISSUES=1
     fi
   done
+  LAN_CIDR="$lan/$PREFIX"
+  if [ "$TIPO" = nodo ]; then
+    [ "$PVE_IP" = "$GATEWAY" ] && { printf '  %s La IP del host es la del gateway\n' "$KO"; ISSUES=1; }
+    return
+  fi
   dup=$(printf '%s\n' "$PVE_IP" "$GATEWAY" "$NGINX_IP" "$DEFGUARD_IP" | sort | uniq -d)
   [ -n "$dup" ] && { printf '  %s IP repetida: %s\n' "$KO" "$dup"; ISSUES=1; }
   [ "$NGINX_VMID" = "$DEFGUARD_VMID" ] && { printf '  %s nginx y Defguard tienen el mismo ID\n' "$KO"; ISSUES=1; }
@@ -791,7 +962,6 @@ cross_check() {
   if [ "$(net_of "$vnet" "$small")" = "$(net_of "$PVE_IP" "$small")" ]; then
     printf '  %s La VPN (%s) se solapa con tu LAN (%s/%s)\n' "$KO" "$VPN_CIDR" "$lan" "$PREFIX"; ISSUES=1
   fi
-  LAN_CIDR="$lan/$PREFIX"
 }
 
 derive() {
@@ -808,26 +978,60 @@ derive() {
     *)   DISK_ANSWER="$DISK"; DISK_TXT="$DISK" ;;
   esac
   GEN_DATE=$(date '+%Y-%m-%d %H:%M')
+  set_server
+  # Textos del README de cada servidor
+  if [ "$TIPO" = nodo ]; then
+    PRINCIPAL_ID=$(env_id "$CLUSTER"); [ -n "$PRINCIPAL_ID" ] || PRINCIPAL_ID="$CLUSTER"
+    TIPO_TXT="nodo del cluster de $PRINCIPAL_ID"
+    SERVICIOS_MD="| Qué | Dónde | IP |
+|---|---|---|
+| Proxmox VE (nodo) | host \`$NODE_NAME\` | $PVE_IP |
+| Cluster | se une al de \`$PRINCIPAL_ID\` | — |"
+    FIRSTBOOT_TXT="actualiza Proxmox, crea tu usuario, descarga las plantillas y prepara los
+   discos. No crea Defguard ni nginx: los del cluster están en \`$PRINCIPAL_ID\`."
+    PASO5="5. \`pve-bootstrap.sh\` → **Mi PC → Unir nodos al cluster**: lo une al cluster de
+   \`$PRINCIPAL_ID\`. Después se gestiona con el Terraform de \`terraform/$PRINCIPAL_ID/\`
+   poniendo \`node_name = \"$NODE_NAME\"\`."
+    IPS_TXT="$PVE_IP"
+  else
+    PRINCIPAL_ID="$SRV_ID"; TIPO_TXT="independiente"
+    SERVICIOS_MD="| Qué | Dónde | IP |
+|---|---|---|
+| Proxmox VE | host \`$NODE_NAME\` | $PVE_IP |
+| nginx (proxy reverso, 80/443) | CT $NGINX_VMID | $NGINX_IP |
+| Defguard (Core, DB, Edge, Gateway) | VM $DEFGUARD_VMID | $DEFGUARD_IP |
+| VPN WireGuard | UDP $WG_PORT | $VPN_CIDR |"
+    FIRSTBOOT_TXT="actualiza Proxmox, crea tu usuario, el token de Terraform, la VM de Defguard
+   y el CT de nginx, y lo deja todo funcionando."
+    PASO5="5. A mano: router, DNS y el asistente de Defguard (te lo explica \`INSTALACION-DATOS.md\`).
+   Para crear VMs: \`terraform/$SRV_ID/\`."
+    IPS_TXT="$PVE_IP, $NGINX_IP ni $DEFGUARD_IP"
+  fi
 }
 
 row() { local v="$2" c="$N"; [ "$v" = PENDIENTE ] && c="$Y"; printf '  %s %s%s%s\n' "$(pad "$1" 24)" "$c" "$v" "$N"; }
 
 summary() {
   CUR_SECTION=""; header
-  printf '  %sResumen%s\n\n' "$B" "$N"
+  printf '  %sResumen de %s%s  %s(%s)%s\n\n' "$B" "$SRV_ID" "$N" "$D" "$TIPO_TXT" "$N"
   printf '  %sred%s\n' "$D" "$N"
   row "IP del host" "$PVE_IP/$PREFIX"; row "Gateway" "$GATEWAY"; row "DNS" "$DNS"
   printf '  %sservidor%s\n' "$D" "$N"
   row "Nodo" "$NODE_NAME"; row "Disco (se borra)" "${DISK_TXT:-$DISK}"; row "MAC" "$MAC"
   row "Otros discos" "$( [ "$EXTRA_DISKS" = all ] && echo 'todos: borrar y añadir (datos1, datos2...)' || echo 'no tocar')"
   row "Teclado / país" "$KEYBOARD / $COUNTRY"; row "Zona horaria" "$TIMEZONE"
-  printf '  %sservicios%s\n' "$D" "$N"
-  row "nginx" "CT $NGINX_VMID · $NGINX_IP"; row "Defguard" "VM $DEFGUARD_VMID · $DEFGUARD_IP"
-  row "Storage / bridge" "$DATASTORE / $BRIDGE"
-  printf '  %sdominios%s\n' "$D" "$N"
-  row "Dominio" "$DOMAIN"; row "Enrollment" "$ENROLL_DOMAIN"; row "Panel" "$PANEL_DOMAIN"; row "Endpoint VPN" "$VPN_DOMAIN"
-  printf '  %svpn%s\n' "$D" "$N"
-  row "Rango" "$VPN_CIDR"; row "Puerto UDP" "$WG_PORT"
+  if [ "$TIPO" != nodo ]; then
+    printf '  %sservicios%s\n' "$D" "$N"
+    row "nginx" "CT $NGINX_VMID · $NGINX_IP"; row "Defguard" "VM $DEFGUARD_VMID · $DEFGUARD_IP"
+    row "Storage / bridge" "$DATASTORE / $BRIDGE"
+    printf '  %sdominios%s\n' "$D" "$N"
+    row "Dominio" "$DOMAIN"; row "Enrollment" "$ENROLL_DOMAIN"; row "Panel" "$PANEL_DOMAIN"; row "Endpoint VPN" "$VPN_DOMAIN"
+    printf '  %svpn%s\n' "$D" "$N"
+    row "Rango" "$VPN_CIDR"; row "Puerto UDP" "$WG_PORT"
+  else
+    printf '  %sdominio%s\n' "$D" "$N"
+    row "Dominio" "$DOMAIN"
+  fi
   printf '  %susuario%s\n' "$D" "$N"
   row "Usuario" "$ADMIN_USER"; row "Email" "$ADMIN_EMAIL"
   if [ "$SSH_PUB_KEY" = PENDIENTE ]; then row "Clave SSH" "PENDIENTE"; else row "Clave SSH" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-32)…"; fi
@@ -839,38 +1043,44 @@ summary() {
 # --- Plantillas ----------------------------------------------------------------------
 PH_VARS="PVE_IP PREFIX GATEWAY DNS LAN_CIDR NODE_NAME DOMAIN DISK DISK_ANSWER DISK_TXT EXTRA_DISKS MAC MAC_FILTER KEYBOARD COUNTRY TIMEZONE
 NGINX_IP DEFGUARD_IP NGINX_VMID DEFGUARD_VMID DATASTORE BRIDGE ENROLL_DOMAIN PANEL_DOMAIN VPN_DOMAIN
-VPN_CIDR WG_PORT ADMIN_USER ADMIN_EMAIL SSH_PUB_PATH SSH_PUB_KEY GEN_DATE"
+VPN_CIDR WG_PORT ADMIN_USER ADMIN_EMAIL SSH_PUB_PATH SSH_PUB_KEY GEN_DATE
+TIPO CLUSTER SRV_ID PRINCIPAL_ID TIPO_TXT SERVICIOS_MD FIRSTBOOT_TXT PASO5 IPS_TXT CLUSTER_NODES"
 
-OUT_ROOT=""
-write_templates() {
-  [ -d "$TPL_DIR" ] || die "No encuentro las plantillas en $TPL_DIR (clona el repo completo)."
-  local f
-  while IFS= read -r f; do
-    _t "${f#"$TPL_DIR"/}" < "$f"
-  done < <(find "$TPL_DIR" -type f | sort)
-}
-
-_t() {
-  local path="$OUT_ROOT/$1" content v
-  content=$(cat; printf x); content="${content%x}"
+# render PLANTILLA DESTINO: copia cambiando cada @@VAR@@ por su valor
+render() {
+  local src="$1" dst="$2" content v
+  content=$(cat "$src"; printf x); content="${content%x}"
   for v in $PH_VARS; do content="${content//@@$v@@/${!v}}"; done
-  mkdir -p "$(dirname "$path")"
-  printf '%s' "$content" > "$path"
+  mkdir -p "$(dirname "$dst")"
+  printf '%s' "$content" > "$dst"
+}
+render_dir() {
+  local src="$1" dst="$2" f
+  [ -d "$src" ] || die "No encuentro las plantillas en $src (clona el repo completo)."
+  while IFS= read -r f; do render "$f" "$dst/${f#"$src"/}"; done < <(find "$src" -type f | sort)
 }
 
 write_variables_md() {
   local f="$1" name desc files rec val
   {
-    printf '# Variables de la instalación\n\n'
+    printf '# Variables de %s\n\n' "$SRV_ID"
     printf 'Generado por `pve-bootstrap.sh` v%s el %s. **No contiene contraseñas.**\n' "$VERSION" "$GEN_DATE"
-    printf 'Los valores están también en `pve-bootstrap.env`. `PENDIENTE` = falta rellenarlo (vuelve a Configurar).\n\n'
+    printf 'Los valores están también en `%s`. `PENDIENTE` = falta rellenarlo.\n\n' "$(basename "$(env_file "$SRV_NUM")")"
     printf '| Variable | Valor | Para qué | Dónde se usa | Qué hacer |\n|---|---|---|---|---|\n'
     while IFS='|' read -r name desc files rec; do
       [ -z "$name" ] && continue
+      # Un nodo no tiene nginx, Defguard ni VPN
+      if [ "$TIPO" = nodo ]; then
+        case "$name" in NGINX_*|DEFGUARD_*|DATASTORE|BRIDGE|ENROLL_DOMAIN|PANEL_DOMAIN|VPN_*|WG_PORT) continue ;; esac
+      else
+        [ "$name" = CLUSTER ] && continue
+      fi
       val="${!name}"
       [ "$name" = SSH_PUB_KEY ] && [ "$val" != PENDIENTE ] && val="$(printf '%s' "$val" | cut -c1-24)…"
       printf '| `%s` | `%s` | %s | %s | %s |\n' "$name" "$val" "$desc" "$files" "$rec"
     done <<'EOF'
+TIPO|independiente (con Defguard y nginx) o nodo (solo Proxmox, se une a un cluster)|first-boot|Guardar
+CLUSTER|Número del servidor al que se une este nodo|Unir nodos al cluster|Guardar
 PVE_IP|IP del host Proxmox|answer.toml, first-boot, terraform, ansible|Reservar fuera del DHCP
 PREFIX|Máscara de red corta|answer.toml, first-boot|Guardar
 GATEWAY|IP del router|answer.toml, first-boot|Guardar
@@ -901,11 +1111,119 @@ SSH_PUB_PATH|Ruta de tu clave pública (si SSH_PUB_KEY está vacía)|lectura de 
 SSH_PUB_KEY|Clave pública SSH|answer.toml, first-boot, cloud-init, terraform|Guardar (la privada nunca)
 EOF
     printf '\n## Secretos (no están aquí)\n\n| Secreto | Dónde aparece |\n|---|---|\n'
-    printf '| Contraseña de root | La eliges al crear la ISO (`privado/datos/ROOT-PASSWORD.txt` si la genera el script) |\n'
-    printf '| Contraseña de %s, root del CT, PostgreSQL | Las genera el servidor en el primer arranque → `INSTALACION-DATOS.md` |\n' "$ADMIN_USER"
-    printf '| Token de Terraform | Lo crea el servidor → `privado/datos/proxmox_token` (opción 4) |\n'
-    printf '| Certificados | `privado/certs/` |\n'
+    printf '| Contraseña de root | La eliges al crear la ISO (`privado/%s/datos/ROOT-PASSWORD.txt` si la genera el script) |\n' "$SRV_ID"
+    if [ "$TIPO" = nodo ]; then
+      printf '| Contraseña de %s | La genera el servidor en el primer arranque → `INSTALACION-DATOS.md` |\n' "$ADMIN_USER"
+      printf '| Token de Terraform | El del servidor principal (`privado/%s/datos/proxmox_token`) |\n' "$PRINCIPAL_ID"
+    else
+      printf '| Contraseña de %s, root del CT, PostgreSQL | Las genera el servidor en el primer arranque → `INSTALACION-DATOS.md` |\n' "$ADMIN_USER"
+      printf '| Token de Terraform | Lo crea el servidor → `privado/%s/datos/proxmox_token` (Mi PC → Traer datos) |\n' "$SRV_ID"
+      printf '| Certificados | `privado/certs/` (o `privado/%s/certs/` si este servidor usa otros) |\n' "$SRV_ID"
+    fi
   } > "$f"
+}
+
+# Terraform del servidor cargado (independiente). Sus nodos se gestionan desde aquí.
+write_tf() {
+  CLUSTER_NODES=$(cluster_members "$SRV_NUM" | awk '{printf "%s\"%s\"", (NR > 1 ? ", " : ""), $0}')
+  CLUSTER_NODES="[$CLUSTER_NODES]"
+  render_dir "$TPL_DIR/terraform" "$TF_DIR"
+}
+
+# Inventario de Ansible con todos los servidores
+write_inventory() {
+  all_info | awk -F'|' -v q="'" '
+    NF > 4 { n++; node[n]=$4; ip[n]=$5; tipo[n]=$2; ngx[n]=$7; dg[n]=$8; adm[n]=$10 }
+    function grp(name, kind,   i, c) {
+      c = 0
+      for (i = 1; i <= n; i++) if (kind == "proxmox" || tipo[i] != "nodo") c++
+      if (c == 0) { printf "    %s:\n      hosts: {}\n", name; return }
+      printf "    %s:\n      hosts:\n", name
+      for (i = 1; i <= n; i++) {
+        if (kind == "proxmox") printf "        %s:\n          ansible_host: %s\n          ansible_user: root\n", node[i], ip[i]
+        else if (tipo[i] != "nodo" && kind == "nginx") printf "        nginx-%s:\n          ansible_host: %s\n          ansible_user: root\n", node[i], ngx[i]
+        else if (tipo[i] != "nodo" && kind == "defguard") printf "        defguard-%s:\n          ansible_host: %s\n          ansible_user: %s\n          ansible_become: true\n", node[i], dg[i], adm[i]
+      }
+    }
+    END {
+      print "# Generado por pve-bootstrap.sh con todos los servidores; se rehace al guardar uno."
+      print "# Grupos: proxmox (los hosts), nginx y defguard (los de cada servidor independiente)."
+      print "all:"
+      print "  children:"
+      grp("proxmox", "proxmox"); grp("nginx", "nginx"); grp("defguard", "defguard")
+    }' > "$HL_DIR/ansible/inventory.yml"
+}
+
+write_infra_readme() {
+  local num tipo cl node ip pfx ngx dg id adm t
+  {
+    printf '# Infraestructura\n\n'
+    printf 'Generado por `pve-bootstrap.sh` el %s. Se rehace cada vez que guardas un servidor.\n\n' "$GEN_DATE"
+    printf '| Servidor | Tipo | IP | Detalles |\n|---|---|---|---|\n'
+    all_info | while IFS='|' read -r num tipo cl node ip pfx ngx dg id adm; do
+      t="independiente"; [ "$tipo" = nodo ] && t="nodo del cluster de $(env_id "$cl")"
+      printf '| `%s` | %s | %s | [README](servidores/%s/README.md) |\n' "$id" "$t" "$ip" "$id"
+    done
+    cat <<'EOF'
+
+## Carpetas
+
+| Carpeta | Qué hay | ¿A git? |
+|---|---|---|
+| `servidores/NN-nombre/` | Lo que va dentro de la ISO de cada servidor, su README y `VARIABLES.md` | Sí |
+| `terraform/NN-nombre/` | Un Terraform por servidor independiente. Los nodos de un cluster se gestionan desde el de su principal | Sí (sin el estado) |
+| `ansible/` | Inventario con todos los servidores y playbooks | Sí |
+| `privado/` | Certificados, ISOs, contraseñas y datos de cada servidor | **No** |
+
+## Cómo se usa
+
+- **Servidores → Añadir servidor**: el primero se guarda en `pve-bootstrap.env` (00) y los
+  siguientes en `pve-bootstrap-01.env`, `-02.env`… Cada uno es *independiente* (con su
+  Defguard y su nginx) o *nodo* (solo Proxmox; se une al cluster de otro).
+- **Servidores → Crear ISOs**: valida todos los `.env` y crea la ISO de los que elijas.
+- **Mi PC → Traer datos**: tras instalar, copia los datos de cada servidor a `privado/NN-nombre/datos/`.
+- **Mi PC → Unir nodos al cluster**: une cada nodo al cluster de su servidor principal.
+
+> Al guardar un servidor se regeneran sus archivos de `servidores/` y `terraform/`
+> (`versions.tf`, `variables.tf` y el README; tus `.tf` no se tocan). `privado/` no se toca nunca.
+EOF
+  } > "$HL_DIR/README.md"
+}
+
+# Lo común a todos: ansible, privado, .gitignore, inventario y README
+write_shared() {
+  render_dir "$TPL_DIR/ansible" "$HL_DIR/ansible"
+  render_dir "$TPL_DIR/privado" "$PRIV"
+  render "$TPL_DIR/.gitignore" "$HL_DIR/.gitignore"
+  write_inventory
+  write_infra_readme
+}
+
+# Escribe la carpeta del servidor cargado, su Terraform y lo común de infra/
+generate_server() {
+  derive
+  fix_srv_dirs
+  mkdir -p "$SRV_DIR" "$SRV_PRIV/datos" "$PRIV/certs" "$PRIV/iso"
+  chmod 700 "$PRIV" "$SRV_PRIV" "$SRV_PRIV/datos" 2>/dev/null
+  local f n
+  for f in "$TPL_DIR"/server/*; do
+    n="${f##*/}"
+    if [ "$TIPO" = nodo ]; then
+      case "$n" in nginx-defguard.conf|defguard-user-data.yaml) rm -f "$SRV_DIR/$n"; continue ;; esac
+    fi
+    render "$f" "$SRV_DIR/$n"
+  done
+  save_env "$SRV_DIR/pve-bootstrap.env"
+  write_variables_md "$SRV_DIR/VARIABLES.md"
+  # Terraform: uno por servidor independiente; un nodo se añade al de su principal
+  if [ "$TIPO" = nodo ]; then
+    local pf; pf=$(env_file "$CLUSTER")
+    [ -f "$pf" ] && ( load_env "$pf"; derive; write_tf )
+  else
+    write_tf
+  fi
+  write_shared
+  printf '  %s infra/servidores/%s %s(y terraform/%s)%s\n' "$OK" "$SRV_ID" "$D" "$PRINCIPAL_ID" "$N"
 }
 
 to_win() { if has cygpath; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
@@ -924,96 +1242,183 @@ pack() {
   [ -n "$OUT_FILE" ] && [ -f "$OUT_FILE" ]
 }
 
-# --- 1. Configurar -----------------------------------------------------------------
-# Escribe pve-bootstrap.env, la carpeta infra/ y el zip
-generate_repo() {
-  CUR_SECTION=""; header
-  printf '  %sGuardando%s\n\n' "$B" "$N"
-  # Con --config no reescribo tu archivo (conserva tus comentarios)
-  if [ "${1:-}" != keep ]; then save_env "$CFG_FILE"; printf '  %s %s\n' "$OK" "$CFG_FILE"; fi
-  OUT_ROOT="$HL_DIR"
-  mkdir -p "$HL_DIR" "$PRIV/certs" "$PRIV/iso" "$PRIV/datos"
-  write_templates
-  save_env "$HL_DIR/pve-bootstrap.env"
-  write_variables_md "$HL_DIR/VARIABLES.md"
-  printf '  %s %s %s(server/, terraform/, ansible/, privado/)%s\n' "$OK" "$HL_DIR" "$D" "$N"
-
-  local tmp; tmp=$(mktemp -d 2>/dev/null || mktemp -d -t pvebootstrap)
-  TMPDIR_HL="$tmp"
-  OUT_ROOT="$tmp/infra"; write_templates; cp "$HL_DIR/pve-bootstrap.env" "$HL_DIR/VARIABLES.md" "$OUT_ROOT/"
-  local zipname; zipname="$(pwd)/infra-$(date +%Y%m%d)"
+# Copia de infra/ sin privado/ ni el estado de Terraform (puede tener secretos)
+pack_infra() {
+  has tar || return 0
+  local tmp zipname; tmp=$(mktemp -d 2>/dev/null || mktemp -d -t pvebootstrap)
+  TMPDIR_HL="$tmp"; mkdir -p "$tmp/infra"
+  tar -C "$HL_DIR" --exclude=privado --exclude=.terraform --exclude='*.tfstate' \
+      --exclude='*.tfstate.*' --exclude='*.tfvars' -cf - . | tar -C "$tmp/infra" -xf -
+  zipname="$(pwd)/infra-$(date +%Y%m%d)"
   rm -f "$zipname.zip" "$zipname.tar.gz"
-  pack "$tmp" "$zipname" && printf '  %s %s %s(copia sin privado/)%s\n' "$OK" "$(basename "$OUT_FILE")" "$D" "$N"
+  pack "$tmp" "$zipname" && printf '  %s %s %s(copia sin privado/ ni estado de Terraform)%s\n' "$OK" "$(basename "$OUT_FILE")" "$D" "$N"
   rm -rf "$tmp"; TMPDIR_HL=""
-
-  local pend="" i
-  for i in DISK DOMAIN ADMIN_EMAIL SSH_PUB_KEY; do [ "${!i}" = PENDIENTE ] && pend="$pend $i"; done
-  [ -n "$pend" ] && printf '\n  %s PENDIENTE:%s  %s(hacen falta para crear la ISO)%s\n' "$WARN" "$pend" "$D" "$N"
-  printf '\n  %sSiguiente:%s copia tus certificados a %sinfra/privado/certs/%s y elige %sCrear la ISO%s.\n' \
-    "$B" "$N" "$B" "$N" "$B" "$N"
 }
 
-# Configuración desde archivo, sin preguntas
-configure_from_file() {
-  CUR_SECTION=""; header
-  printf '  %sConfiguración desde %s%s\n\n' "$B" "$CFG_FILE" "$N"
-  load_env || die "No existe $CFG_FILE (copia pve-bootstrap.env.example a pve-bootstrap.env y rellénalo)."
-  if ! validate_all; then
-    printf '\n  %s Corrige %s y vuelve a ejecutar.\n' "$KO" "$CFG_FILE"
-    return 1
-  fi
-  printf '  %s Todos los valores son válidos\n' "$OK"
-  generate_repo keep
-}
-
-# do_configure guided|auto: pregunta, guarda y crea la ISO de una vez
-do_configure() {
-  local m="${1:-guided}"
-  # Automático con pve-bootstrap.env ya existente: al guardar se reemplazaría, así que confirmo antes
-  if [ "$m" = auto ] && [ -f "$CFG_FILE" ]; then
-    CUR_SECTION=""; header
-    printf '  %s Ya existe %s\n' "$WARN" "$CFG_FILE"
-    printf '    %sAutomático lo reemplaza por valores típicos (se pierden tus datos y comentarios).%s\n\n' "$D" "$N"
-    menu "¿Lo reemplazo?" "No|cancelar, no toco nada" "Sí|reemplazarlo al guardar"
-    [ "$MENU_RESULT" = 1 ] || return
-  fi
-  # En Guiado, si ya hay pve-bootstrap.env, sus valores son los predeterminados
-  if [ "$m" = guided ] && [ -f "$CFG_FILE" ]; then load_env; else detect_tz; fi
-  MODE="$m"
-  local i
-  for i in 1 2 3 4 5 6; do run_section "$i"; done
-
+# --- Servidores: añadir, editar, generar -------------------------------------------------
+# Pregunta las secciones del servidor cargado y enseña el resumen. Devuelve 1 si cancelas.
+configure_loop() {
+  MODE="$1"; set_sections
+  local i pos=0 nums
+  for i in $SEC_LIST; do pos=$((pos + 1)); SEC_POS=$pos; run_section "$i"; set_server; done
   while :; do
     derive; summary
-    local opts=("Guardar|pve-bootstrap.env + carpeta infra" "Editar una sección|cambiar algún dato" "Cancelar|no guardar nada")
+    local opts=("Guardar|$(basename "$CFG_FILE") + infra, y creo la ISO" "Editar una sección|cambiar algún dato" "Cancelar|no guardar nada")
     [ "$ISSUES" = 1 ] && opts[0]="Guardar igualmente|hay avisos arriba"
     menu "¿Qué hago?" "${opts[@]}"
     case "$MENU_RESULT" in
       0) break ;;
-      1) menu "¿Qué sección?" "red|IP, máscara, gateway, DNS" "servidor|nodo, disco, MAC, teclado" \
-              "servicios|IPs e IDs de nginx y Defguard" "dominios|dominio y subdominios" \
-              "vpn|rango y puerto" "usuario|usuario, email, clave SSH"
-         local s=$((MENU_RESULT + 1)); MODE="guided"; run_section "$s" ;;
-      *) MODE=""; return ;;
+      1) local sopts=() snums=()
+         for i in $SEC_LIST; do
+           snums+=("$i")
+           case "$i" in
+             1) sopts+=("red|IP, máscara, gateway, DNS") ;;
+             2) sopts+=("servidor|nodo, disco, MAC, teclado") ;;
+             3) sopts+=("servicios|IPs e IDs de nginx y Defguard") ;;
+             4) sopts+=("dominios|dominio y subdominios") ;;
+             5) sopts+=("vpn|rango y puerto") ;;
+             6) sopts+=("usuario|usuario, email, clave SSH") ;;
+           esac
+         done
+         menu "¿Qué sección?" "${sopts[@]}"
+         SEC_POS=$((MENU_RESULT + 1)); MODE="guided"; run_section "${snums[$MENU_RESULT]}"; set_server ;;
+      *) MODE=""; return 1 ;;
     esac
   done
   MODE=""
-  generate_repo
-  do_iso
 }
 
-# "Usar pve-bootstrap.env": valida el archivo, guarda y crea la ISO
-do_from_file() {
-  if [ ! -f "$CFG_FILE" ]; then
+# Guarda el .env del servidor cargado, genera infra/ y comprueba que no choque con los demás
+save_server() {
+  CUR_SECTION=""; header
+  printf '  %sGuardando %s%s\n\n' "$B" "$SRV_ID" "$N"
+  derive
+  save_env "$CFG_FILE"; printf '  %s %s\n' "$OK" "$CFG_FILE"
+  generate_server
+  pack_infra
+  echo
+  if ! check_envs; then
+    printf '\n  %s Corrige los .env (o usa %sServidores → Editar un servidor%s) y crea la ISO después.\n' "$KO" "$B" "$N"
+    return 1
+  fi
+}
+
+# Añadir servidor: tipo, modo, preguntas, siguiente .env libre y su ISO
+do_add() {
+  local num info m="${1:-}" n t node id
+  num=$(next_num) || { CUR_SECTION=""; header; printf '  %s Ya hay 100 servidores (00-99)\n' "$KO"; pause; return; }
+  info=$(all_info)
+  local tipo="independiente" cl=""
+  if [ -n "$info" ]; then
     CUR_SECTION=""; header
-    printf '  %s No existe %s\n' "$KO" "$CFG_FILE"
-    printf '    %scopia pve-bootstrap.env.example a pve-bootstrap.env y rellénalo%s\n' "$D" "$N"
+    local opts=("Independiente|con su propio Defguard y nginx") cls=("")
+    while IFS='|' read -r n t _ node _ _ _ _ id _; do
+      [ "$t" = nodo ] && continue
+      opts+=("Nodo de $id|solo Proxmox; se une al cluster de $node"); cls+=("$n")
+    done <<EOF
+$info
+EOF
+    opts+=("Volver|al menú")
+    menu "¿Qué servidor añado? (será el $num)" "${opts[@]}"
+    [ "$MENU_RESULT" -ge $(( ${#opts[@]} - 1 )) ] && return
+    [ "$MENU_RESULT" -gt 0 ] && { tipo="nodo"; cl="${cls[$MENU_RESULT]}"; }
+  fi
+  if [ -z "$m" ]; then
+    CUR_SECTION=""; header
+    menu "¿Cómo lo configuro?" "Guiado|te pregunto cada dato" \
+      "Automático|valores típicos; solo pregunto lo imprescindible" "Volver|al menú"
+    case "$MENU_RESULT" in 0) m=guided ;; 1) m=auto ;; *) return ;; esac
+  fi
+  # Valores de partida: los del principal (nodo) o del primer servidor, con nombre e IPs nuevos
+  if [ -n "$info" ]; then
+    if [ "$tipo" = nodo ]; then load_env "$(env_file "$cl")"; else load_env "$(env_files | head -1)"; fi
+    NODE_NAME=$(printf 'pve%02d' $((10#$num + 1)))
+    PVE_IP=$(free_ip "$PVE_IP")
+    if [ "$tipo" = independiente ]; then
+      NGINX_IP=$(free_ip "$PVE_IP" "$PVE_IP")
+      DEFGUARD_IP=$(free_ip "$NGINX_IP" "$PVE_IP $NGINX_IP")
+    fi
+    MAC="auto"
+  else
+    set_defaults; detect_tz
+  fi
+  TIPO="$tipo"; CLUSTER="$cl"
+  CFG_FILE=$(env_file "$num"); set_server
+  configure_loop "$m" || return
+  if save_server; then make_isos "$CFG_FILE"; else pause; fi
+}
+
+# Editar un servidor: vuelve a preguntar con sus valores, guarda y rehace su ISO
+do_edit() {
+  local files=() opts=() f
+  while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(env_files)
+  CUR_SECTION=""; header
+  [ ${#files[@]} -gt 0 ] || { printf '  %s Aún no hay servidores\n' "$WARN"; pause; return; }
+  for f in "${files[@]}"; do
+    load_env "$f" nokey
+    opts+=("$SRV_ID|$(basename "$f") · $PVE_IP · $TIPO")
+  done
+  opts+=("Volver|al menú")
+  menu "¿Qué servidor edito?" "${opts[@]}"
+  [ "$MENU_RESULT" -lt ${#files[@]} ] || return
+  CFG_FILE="${files[$MENU_RESULT]}"
+  load_env "$CFG_FILE"
+  configure_loop guided || return
+  if save_server; then make_isos "$CFG_FILE"; else pause; fi
+}
+
+# Valida los .env dados (y todos entre sí) y, si todo está bien, genera infra/.
+# Devuelve 1 si hay errores (entonces no escribe nada).
+generate_from_files() {
+  local f bad=0
+  for f in "$@"; do
+    load_env "$f"
+    printf '  %s%s%s  %s(%s)%s\n' "$B" "$SRV_ID" "$N" "$D" "$(basename "$f")" "$N"
+    validate_all || bad=1
+    echo
+  done
+  [ "$bad" = 0 ] || { printf '  %s Corrige los errores de arriba y vuelve a intentarlo.\n' "$KO"; return 1; }
+  check_envs || { printf '\n  %s Corrige los .env y vuelve a intentarlo.\n' "$KO"; return 1; }
+  for f in "$@"; do load_env "$f"; validate_all >/dev/null; generate_server; done
+  pack_infra
+}
+
+# Crear ISOs: valida todos los .env, regenera infra/ y crea las ISOs que elijas
+do_isos() {
+  local files=() f
+  CUR_SECTION=""; header
+  printf '  %sCrear ISOs desde los .env%s\n\n' "$B" "$N"
+  while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(env_files)
+  if [ ${#files[@]} = 0 ]; then
+    printf '  %s No hay ningún .env en %s\n' "$KO" "$CFG_DIR"
+    printf '    %sAñade un servidor, o copia pve-bootstrap.env.example a pve-bootstrap.env y rellénalo%s\n' "$D" "$N"
     pause; return
   fi
-  if configure_from_file; then do_iso; else pause; fi
+  generate_from_files "${files[@]}" || { pause; return; }
+  printf '\n  %s Todos los .env son válidos\n\n' "$OK"
+  local opts=() pend=() iso
+  for f in "${files[@]}"; do
+    load_env "$f" nokey
+    iso=$(ls -t "$SRV_PRIV"/proxmox-auto-*.iso 2>/dev/null | head -1)
+    if [ -n "$iso" ]; then opts+=("$SRV_ID|ya tiene ISO: la rehago")
+    else opts+=("$SRV_ID|sin ISO"); pend+=("$f"); fi
+  done
+  local first=()
+  if [ ${#pend[@]} -gt 0 ]; then first=("Las que faltan|${#pend[@]} servidor(es) sin ISO"); fi
+  [ ${#files[@]} -gt 1 ] && first+=("Todas|${#files[@]} ISOs, una por servidor")
+  menu "¿Qué ISO creo?" "${first[@]}" "${opts[@]}" "Ninguna|volver al menú"
+  local k="$MENU_RESULT" nf=${#first[@]}
+  if [ "$k" -lt "$nf" ]; then
+    case "${first[$k]%%|*}" in
+      "Las que faltan") make_isos "${pend[@]}" ;;
+      *) make_isos "${files[@]}" ;;
+    esac
+  elif [ "$k" -lt $((nf + ${#files[@]})) ]; then
+    make_isos "${files[$((k - nf))]}"
+  fi
 }
 
-# --- 2. Crear la ISO ---------------------------------------------------------------
+# --- Crear la ISO -------------------------------------------------------------------
 ISO_BASES="${PVE_BOOTSTRAP_ISO_BASES:-https://enterprise.proxmox.com/iso https://download.proxmox.com/iso}"
 
 sha256_of() {
@@ -1092,37 +1497,22 @@ fi'
 
 b64() { base64 < "$1" | tr -d '\n\r'; }
 
-do_iso() {
-  CUR_SECTION=""; header
-  printf '  %sCrear la ISO%s\n\n' "$B" "$N"
-  if ! load_env || [ ! -f "$HL_DIR/server/first-boot.sh" ]; then
-    printf '  %s Primero elige Configurar.\n' "$KO"; pause; return
-  fi
-  derive
-
-  # 1. datos obligatorios
-  local miss="" v
-  for v in DISK DOMAIN ADMIN_EMAIL SSH_PUB_KEY; do [ "${!v}" = PENDIENTE ] || [ -z "${!v}" ] && miss="$miss $v"; done
-  if [ -n "$miss" ]; then
-    printf '  %s Faltan datos:%s\n    %sVuelve a Configurar y rellénalos.%s\n' "$KO" "$miss" "$D" "$N"; pause; return
-  fi
-  printf '  %s Configuración completa\n' "$OK"
-
-  # 2. herramienta para preparar la ISO
-  local builder=""
-  if has proxmox-auto-install-assistant && has xorriso && has openssl; then builder="local"
+# Herramienta para crear la ISO → ISO_BUILDER (local o docker). Devuelve 1 si no hay.
+iso_builder() {
+  ISO_BUILDER=""
+  if has proxmox-auto-install-assistant && has xorriso && has openssl; then ISO_BUILDER="local"
   elif has docker; then
     if docker info >/dev/null 2>&1; then
-      builder="docker"
+      ISO_BUILDER="docker"
     else
       # Docker instalado pero parado: en Mac lo abro y espero a que arranque
       [ "$OS_KIND" = mac ] && { open -ga Docker 2>/dev/null || open -ga OrbStack 2>/dev/null; }
-      wait_until 180 3 "Esperando a que Docker arranque..." docker info && builder="docker"
+      wait_until 180 3 "Esperando a que Docker arranque..." docker info && ISO_BUILDER="docker"
     fi
   fi
-  case "$builder" in
+  case "$ISO_BUILDER" in
     local)  printf '  %s proxmox-auto-install-assistant instalado\n' "$OK" ;;
-    docker) printf '  %s Docker (prepararé la ISO dentro de un contenedor Debian)\n' "$OK" ;;
+    docker) printf '  %s Docker (prepararé las ISOs dentro de un contenedor Debian)\n' "$OK" ;;
     *)
       printf '  %s Necesito Docker para preparar la ISO\n' "$KO"
       printf '    %sLa herramienta de Proxmox solo funciona en Debian; con Docker la ejecuto en un contenedor.%s\n' "$D" "$N"
@@ -1132,43 +1522,13 @@ do_iso() {
         *)   printf '    %sInstala Docker (docs.docker.com/engine/install) y arráncalo.%s\n' "$D" "$N" ;;
       esac
       has docker && printf '    %sDocker está instalado pero no responde: ¿está abierto?%s\n' "$D" "$N"
-      pause; return ;;
+      return 1 ;;
   esac
-  has curl || { printf '  %s Falta curl\n' "$KO"; pause; return; }
+  has curl || { printf '  %s Falta curl\n' "$KO"; return 1; }
+}
 
-  # 3. certificados
-  local certs=1
-  while :; do
-    if [ -f "$PRIV/certs/fullchain.pem" ] && [ -f "$PRIV/certs/privkey.pem" ]; then
-      if grep -q "BEGIN CERTIFICATE" "$PRIV/certs/fullchain.pem" && grep -q "PRIVATE KEY" "$PRIV/certs/privkey.pem"; then
-        printf '  %s Certificados en privado/certs\n' "$OK"; certs=1; break
-      fi
-      printf '  %s Los archivos de privado/certs no parecen certificados PEM\n' "$KO"
-    else
-      printf '  %s No hay certificados en %s\n' "$WARN" "$PRIV/certs/"
-    fi
-    menu "¿Qué hago?" "Ya los copié|volver a comprobar" \
-      "Seguir sin certificados|nginx con uno autofirmado temporal" "Volver|al menú"
-    case "$MENU_RESULT" in 0) continue ;; 1) certs=0; break ;; *) return ;; esac
-  done
-
-  # 4. contraseña de root
-  echo
-  menu "Contraseña de root de Proxmox" "Generarla|aleatoria; la guardo en privado/datos/ROOT-PASSWORD.txt" "Escribirla yo|no se guarda en ningún sitio"
-  local rootpw="" rp2 gen=0
-  if [ "$MENU_RESULT" = 0 ]; then
-    rootpw=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 20); gen=1
-  else
-    while :; do
-      printf '%s?%s Contraseña de root (mín. 8): ' "$G" "$N"; IFS= read -rs rootpw; echo
-      printf '%s?%s Repítela: ' "$G" "$N"; IFS= read -rs rp2; echo
-      [ "$rootpw" = "$rp2" ] && [ ${#rootpw} -ge 8 ] && break
-      printf '  %s No coinciden o tiene menos de 8 caracteres\n' "$KO"
-    done
-  fi
-
-  # 5. ISO oficial
-  echo
+# Última ISO oficial de Proxmox, descargada y verificada en privado/iso → ISO_SRC
+iso_download() {
   printf '  %sBuscando la última ISO de Proxmox VE...%s\n' "$D" "$N"
   local base="" iso="" idx
   for base in $ISO_BASES; do
@@ -1176,9 +1536,10 @@ do_iso() {
     iso=$(printf '%s' "$idx" | grep -o 'proxmox-ve_[0-9][0-9.]*-[0-9][0-9]*\.iso' | sort -u | sort -V | tail -1)
     [ -n "$iso" ] && break
   done
-  [ -n "$iso" ] || { printf '  %s No pude consultar las ISOs de Proxmox (¿sin internet?)\n' "$KO"; pause; return; }
+  [ -n "$iso" ] || { printf '  %s No pude consultar las ISOs de Proxmox (¿sin internet?)\n' "$KO"; return 1; }
   printf '  %s Última versión: %s\n' "$OK" "$iso"
   local isopath="$PRIV/iso/$iso" sums want got
+  mkdir -p "$PRIV/iso"
   sums=$(curl -fsSL --retry 3 --retry-delay 5 --max-time 30 "$base/SHA256SUMS" 2>/dev/null)
   want=$(printf '%s\n' "$sums" | awk -v f="$iso" '$2==f || $2=="*"f {print $1}' | head -1)
   if [ -f "$isopath" ] && [ -n "$want" ] && [ "$(sha256_of "$isopath")" = "$want" ]; then
@@ -1187,85 +1548,183 @@ do_iso() {
     printf '  %sDescargando %s (unos 1,5 GB)...%s\n' "$D" "$iso" "$N"
     # -C -: si se corta, continúa donde se quedó; --retry: reintenta solo
     curl -fL --retry 5 --retry-delay 10 -C - --progress-bar -o "$isopath.part" "$base/$iso" \
-      || { printf '  %s Falló la descarga (vuelve a intentarlo: seguirá donde se quedó)\n' "$KO"; pause; return; }
+      || { printf '  %s Falló la descarga (vuelve a intentarlo: seguirá donde se quedó)\n' "$KO"; return 1; }
     mv "$isopath.part" "$isopath"
     if [ -n "$want" ]; then
       got=$(sha256_of "$isopath")
-      [ "$got" = "$want" ] || { printf '  %s El SHA256 no coincide; borro la descarga\n' "$KO"; rm -f "$isopath"; pause; return; }
+      [ "$got" = "$want" ] || { printf '  %s El SHA256 no coincide; borro la descarga\n' "$KO"; rm -f "$isopath"; return 1; }
       printf '  %s Descargada y verificada (SHA256)\n' "$OK"
     else
       printf '  %s Descargada, pero no encontré el SHA256 para verificarla\n' "$WARN"
     fi
   fi
+  ISO_SRC="$iso"
+}
 
-  # 6. preparar archivos
+# Certificados del servidor cargado: privado/NN-nombre/certs si existe, si no privado/certs.
+# → CERT_DIR y CERTS (1 = los meto en la ISO). Devuelve 1 si eliges Volver.
+iso_certs() {
+  CERTS=0
+  [ "$TIPO" = nodo ] && return 0     # un nodo no tiene nginx
+  while :; do
+    CERT_DIR="$PRIV/certs"
+    [ -f "$SRV_PRIV/certs/fullchain.pem" ] && CERT_DIR="$SRV_PRIV/certs"
+    if [ -f "$CERT_DIR/fullchain.pem" ] && [ -f "$CERT_DIR/privkey.pem" ]; then
+      if grep -q "BEGIN CERTIFICATE" "$CERT_DIR/fullchain.pem" && grep -q "PRIVATE KEY" "$CERT_DIR/privkey.pem"; then
+        printf '  %s Certificados en %s\n' "$OK" "${CERT_DIR#"$HL_DIR"/}"; CERTS=1; return 0
+      fi
+      printf '  %s Los archivos de %s no parecen certificados PEM\n' "$KO" "${CERT_DIR#"$HL_DIR"/}"
+    else
+      printf '  %s No hay certificados en privado/certs/ (ni en privado/%s/certs/)\n' "$WARN" "$SRV_ID"
+    fi
+    menu "¿Qué hago?" "Ya los copié|volver a comprobar" \
+      "Seguir sin certificados|nginx con uno autofirmado temporal" "Volver|al menú"
+    case "$MENU_RESULT" in 0) continue ;; 1) return 0 ;; *) return 1 ;; esac
+  done
+}
+
+# Crea la ISO del servidor cargado con la ISO oficial ISO_SRC y la contraseña ROOTPW.
+# → ISO_OUT. Devuelve 1 si falla.
+iso_build() {
   local build="$PRIV/iso/build"
   rm -rf "$build"; mkdir -p "$build"; chmod 700 "$build"
-  cp "$HL_DIR/server/answer.toml" "$build/answer.toml"
+  cp "$SRV_DIR/answer.toml" "$build/answer.toml"
   # elegir-disco.sh va dentro del instalador si hay disco max/min o MAC automática
   local disk_mode=""
   case "$DISK" in max|min) disk_mode="disco $DISK" ;; esac
   case "$MAC" in auto|"") disk_mode="${disk_mode:+$disk_mode, }red automática" ;; esac
-  [ -n "$disk_mode" ] && cp "$HL_DIR/server/elegir-disco.sh" "$build/elegir-disco.sh"
-  ( umask 077; printf '%s' "$rootpw" > "$build/rootpw.txt" )
+  [ -n "$disk_mode" ] && cp "$SRV_DIR/elegir-disco.sh" "$build/elegir-disco.sh"
+  ( umask 077; printf '%s' "$ROOTPW" > "$build/rootpw.txt" )
   {
-    printf "EMBED_NGINX='%s'\n" "$(b64 "$HL_DIR/server/nginx-defguard.conf")"
-    printf "EMBED_USERDATA='%s'\n" "$(b64 "$HL_DIR/server/defguard-user-data.yaml")"
-    if [ "$certs" = 1 ]; then
-      printf "EMBED_FULLCHAIN='%s'\n" "$(b64 "$PRIV/certs/fullchain.pem")"
-      printf "EMBED_PRIVKEY='%s'\n" "$(b64 "$PRIV/certs/privkey.pem")"
+    if [ "$TIPO" != nodo ]; then
+      printf "EMBED_NGINX='%s'\n" "$(b64 "$SRV_DIR/nginx-defguard.conf")"
+      printf "EMBED_USERDATA='%s'\n" "$(b64 "$SRV_DIR/defguard-user-data.yaml")"
+    fi
+    if [ "$CERTS" = 1 ]; then
+      printf "EMBED_FULLCHAIN='%s'\n" "$(b64 "$CERT_DIR/fullchain.pem")"
+      printf "EMBED_PRIVKEY='%s'\n" "$(b64 "$CERT_DIR/privkey.pem")"
     fi
   } > "$build/embed.txt"
   local line
   while IFS= read -r line || [ -n "$line" ]; do
     if [ "$line" = "# @@EMBED@@" ]; then cat "$build/embed.txt"; else printf '%s\n' "$line"; fi
-  done < "$HL_DIR/server/first-boot.sh" > "$build/first-boot.sh"
+  done < "$SRV_DIR/first-boot.sh" > "$build/first-boot.sh"
   rm -f "$build/embed.txt"
   local size; size=$(wc -c < "$build/first-boot.sh" | tr -d ' ')
-  [ "$size" -lt 1048576 ] || { printf '  %s first-boot.sh supera 1 MiB\n' "$KO"; rm -rf "$build"; pause; return; }
+  [ "$size" -lt 1048576 ] || { printf '  %s first-boot.sh supera 1 MiB\n' "$KO"; rm -rf "$build"; return 1; }
   printf '  %s first-boot.sh preparado (%s KB)\n' "$OK" "$((size / 1024))"
 
-  # 7. crear la ISO
-  printf '  %sCreando la ISO (puede tardar unos minutos)...%s\n' "$D" "$N"
+  printf '  %sCreando la ISO de %s (puede tardar unos minutos)...%s\n' "$D" "$SRV_ID" "$N"
   local rc=0
-  if [ "$builder" = local ]; then
+  if [ "$ISO_BUILDER" = local ]; then
     if [ -n "$disk_mode" ] && [ "$(id -u)" != 0 ]; then
-      printf '  %s Con DISK=max/min o MAC automática hay que crear la ISO como root (o con Docker)\n' "$KO"; rm -rf "$build"; pause; return
+      printf '  %s Con DISK=max/min o MAC automática hay que crear la ISO como root (o con Docker)\n' "$KO"; rm -rf "$build"; return 1
     fi
-    ( export WORK="$PRIV/iso" SRC_ISO="$iso" DISK_MODE="$disk_mode"; bash -c "$ISO_BUILD_SCRIPT" ) || rc=$?
+    ( export WORK="$PRIV/iso" SRC_ISO="$ISO_SRC" DISK_MODE="$disk_mode"; bash -c "$ISO_BUILD_SCRIPT" ) || rc=$?
   else
     local mnt="$PRIV/iso"
     [ "$OS_KIND" = win ] && mnt=$(to_win "$PRIV/iso")
     MSYS_NO_PATHCONV=1 docker run --rm --platform linux/amd64 \
-      -e WORK=/work -e SRC_ISO="$iso" -e DISK_MODE="$disk_mode" -v "$mnt:/work" debian:trixie \
+      -e WORK=/work -e SRC_ISO="$ISO_SRC" -e DISK_MODE="$disk_mode" -v "$mnt:/work" debian:trixie \
       bash -c "$ISO_BUILD_SCRIPT" || rc=$?
   fi
   rm -f "$build/rootpw.txt"
 
-  local out; out=$(ls -t "$PRIV"/iso/*auto*.iso 2>/dev/null | head -1)
+  local out; out=$(ls -t "$PRIV"/iso/*-auto-from-iso.iso 2>/dev/null | head -1)
   if [ "$rc" != 0 ] || [ -z "$out" ]; then
-    printf '  %s No se pudo crear la ISO (código %s). Revisa los mensajes de arriba.\n' "$KO" "$rc"
-    rm -rf "$build"; pause; return
+    printf '  %s No se pudo crear la ISO de %s (código %s). Revisa los mensajes de arriba.\n' "$KO" "$SRV_ID" "$rc"
+    rm -rf "$build"; rm -f "$PRIV"/iso/*-auto-from-iso.iso; return 1
   fi
-  local final="$PRIV/iso/proxmox-auto-$(date +%Y%m%d).iso"
-  rm -f "$final"; mv "$out" "$final"
+  # Una ISO por servidor: la nueva sustituye a las anteriores de ese servidor
+  mkdir -p "$SRV_PRIV"
+  rm -f "$SRV_PRIV"/proxmox-auto-*.iso
+  ISO_OUT="$SRV_PRIV/proxmox-auto-$SRV_ID-$(date +%Y%m%d).iso"
+  mv "$out" "$ISO_OUT"
   rm -rf "$build"   # contenía el hash de root y la clave del certificado
+}
 
-  if [ "$gen" = 1 ]; then
-    ( umask 077; printf 'Contraseña de root de Proxmox (%s): %s\nPásala a tu gestor de contraseñas y borra este archivo.\n' "$(date '+%Y-%m-%d')" "$rootpw" > "$PRIV/datos/ROOT-PASSWORD.txt" )
+# Crea la ISO de cada .env dado (ya validados y generados)
+make_isos() {
+  local files=("$@") f n=$# done_list="" fail=0 gen=0 rp2 pwmode
+  CUR_SECTION=""; header
+  if [ "$n" = 1 ]; then printf '  %sCrear la ISO%s\n\n' "$B" "$N"; else printf '  %sCrear %s ISOs%s\n\n' "$B" "$n" "$N"; fi
+  # Datos obligatorios
+  local miss bad=0 v
+  for f in "${files[@]}"; do
+    load_env "$f"; miss=""
+    for v in DISK DOMAIN ADMIN_EMAIL SSH_PUB_KEY; do { [ "${!v}" = PENDIENTE ] || [ -z "${!v}" ]; } && miss="$miss $v"; done
+    [ -n "$miss" ] && { printf '  %s %s: faltan datos:%s\n' "$KO" "$SRV_ID" "$miss"; bad=1; }
+  done
+  [ "$bad" = 0 ] || { printf '    %sRellénalos (Servidores → Editar un servidor) y vuelve a intentarlo.%s\n' "$D" "$N"; pause; return; }
+  printf '  %s Configuración completa\n' "$OK"
+  iso_builder || { pause; return; }
+
+  # Contraseña de root
+  echo
+  if [ "$n" = 1 ]; then
+    menu "Contraseña de root de Proxmox" "Generarla|aleatoria; la guardo en privado/NN-nombre/datos/ROOT-PASSWORD.txt" \
+      "Escribirla yo|no se guarda en ningún sitio"
+  else
+    menu "Contraseña de root de Proxmox" "Generar una para cada uno|aleatorias; en privado/NN-nombre/datos/ROOT-PASSWORD.txt" \
+      "Escribirla yo|la misma para todos; no se guarda"
   fi
-  rootpw=""; rp2=""
+  pwmode="$MENU_RESULT"; ROOTPW=""
+  if [ "$pwmode" = 1 ]; then
+    while :; do
+      printf '%s?%s Contraseña de root (mín. 8): ' "$G" "$N"; IFS= read -rs ROOTPW; echo
+      printf '%s?%s Repítela: ' "$G" "$N"; IFS= read -rs rp2; echo
+      [ "$ROOTPW" = "$rp2" ] && [ ${#ROOTPW} -ge 8 ] && break
+      printf '  %s No coinciden o tiene menos de 8 caracteres\n' "$KO"
+    done
+    rp2=""
+  fi
+
+  # ISO oficial (una vez para todas)
+  echo
+  iso_download || { ROOTPW=""; pause; return; }
+
+  for f in "${files[@]}"; do
+    load_env "$f"; derive
+    printf '\n  %s%s%s  %s(%s)%s\n' "$B" "$SRV_ID" "$N" "$D" "$TIPO_TXT" "$N"
+    iso_certs || { ROOTPW=""; return; }
+    [ "$pwmode" = 0 ] && ROOTPW=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 20)
+    if iso_build; then
+      if [ "$pwmode" = 0 ]; then
+        ( umask 077; mkdir -p "$SRV_PRIV/datos"
+          printf 'Contraseña de root de Proxmox de %s (%s): %s\nPásala a tu gestor de contraseñas y borra este archivo.\n' \
+            "$SRV_ID" "$(date '+%Y-%m-%d')" "$ROOTPW" > "$SRV_PRIV/datos/ROOT-PASSWORD.txt" )
+      fi
+      done_list="$done_list$SRV_ID|$ISO_OUT|$DISK_TXT|$CERTS|$TIPO"$'\n'
+      printf '  %s ISO de %s lista\n' "$OK" "$SRV_ID"
+    else
+      fail=1
+    fi
+  done
+  [ "$pwmode" = 0 ] && ROOTPW=""
 
   printf '\n%s%s%s\n' "$G" "$LINE" "$N"
-  printf '%s%sISO lista.%s\n\n' "$G" "$B" "$N"
-  printf '  %s%s%s\n' "$B" "$final" "$N"
-  [ "$gen" = 1 ] && printf '  %s Contraseña de root en privado/datos/ROOT-PASSWORD.txt\n' "$WARN"
-  [ "$certs" = 1 ] && printf '  %s La ISO lleva tu clave privada: guarda el USB como una contraseña\n' "$WARN"
-  printf '\n  %sSiguientes pasos%s\n' "$B" "$N"
-  printf '  1. Grábala en un USB con balenaEtcher\n'
-  printf '  2. Arranca el servidor desde el USB → %sAutomated Installation%s\n' "$B" "$N"
-  printf '     %s¡Borra el disco: %s!%s\n' "$Y" "$DISK_TXT" "$N"
-  printf '  3. Espera 20-30 min y elige %sTraer datos del servidor%s\n' "$B" "$N"
+  if [ -n "$done_list" ]; then
+    if [ "$n" = 1 ]; then printf '%s%sISO lista.%s\n\n' "$G" "$B" "$N"; else printf '%s%sISOs listas.%s\n\n' "$G" "$B" "$N"; fi
+    local id iso dtxt c t anycert=0 anynode=0
+    while IFS='|' read -r id iso dtxt c t; do
+      [ -n "$id" ] || continue
+      printf '  %s%s%s\n  %s%s%s\n' "$B" "$id" "$N" "$D" "${iso#"$(pwd)"/}" "$N"
+      printf '    %s¡Borra el disco: %s!%s\n' "$Y" "$dtxt" "$N"
+      [ "$c" = 1 ] && anycert=1; [ "$t" = nodo ] && anynode=1
+    done <<EOF
+$done_list
+EOF
+    echo
+    [ "$pwmode" = 0 ] && printf '  %s Contraseña de root en privado/NN-nombre/datos/ROOT-PASSWORD.txt\n' "$WARN"
+    [ "$anycert" = 1 ] && printf '  %s Las ISOs con certificados llevan tu clave privada: guarda el USB como una contraseña\n' "$WARN"
+    printf '\n  %sSiguientes pasos%s\n' "$B" "$N"
+    printf '  1. Graba cada ISO en un USB con balenaEtcher\n'
+    printf '  2. Arranca cada servidor desde su USB → %sAutomated Installation%s\n' "$B" "$N"
+    printf '  3. Espera 20-30 min y elige %sMi PC → Traer datos%s\n' "$B" "$N"
+    [ "$anynode" = 1 ] && printf '  4. Con los nodos instalados: %sMi PC → Unir nodos al cluster%s\n' "$B" "$N"
+  fi
+  [ "$fail" = 1 ] && printf '\n  %s Alguna ISO no se pudo crear: mira los mensajes de arriba\n' "$KO"
+  ROOTPW=""
   pause
 }
 
@@ -1322,49 +1781,56 @@ install_ansible() {
   esac
 }
 
-add_ssh_config() {
-  local cfg="$HOME/.ssh/config" mark="# >>> pve-bootstrap >>>"
-  if [ -f "$cfg" ] && grep -q "$mark" "$cfg"; then printf '  %s Accesos ya en ~/.ssh/config\n' "$OK"; return; fi
-  mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
-  local key="${SSH_PUB_PATH%.pub}" idl=""
-  # Con 1Password u otro agente no hay clave privada en disco: no pongo IdentityFile
-  [ -f "$(expand_path "$key")" ] && idl="  IdentityFile $key"
-  cat >> "$cfg" <<EOF
+# Bloque de ~/.ssh/config con todos los servidores. El 00 conserva los nombres cortos
+# de siempre (ssh pve, ssh nginx, ssh defguard)
+ssh_block() {
+  local key="${SSH_PUB_PATH%.pub}" idl="" num tipo cl node ip pfx ngx dg id adm a
+  [ -n "$SSH_PUB_PATH" ] && [ -f "$(expand_path "$key")" ] && idl="  IdentityFile $key"
+  printf '%s\n' "# >>> pve-bootstrap >>>"
+  all_info | while IFS='|' read -r num tipo cl node ip pfx ngx dg id adm; do
+    [ -n "$num" ] || continue
+    a=""; [ "$num" = 00 ] && a=" pve"
+    printf 'Host %s%s\n  HostName %s\n  User root\n' "$node" "$a" "$ip"; [ -n "$idl" ] && printf '%s\n' "$idl"
+    [ "$tipo" = nodo ] && continue
+    a=""; [ "$num" = 00 ] && a=" nginx"
+    printf 'Host nginx-%s%s\n  HostName %s\n  User root\n' "$node" "$a" "$ngx"; [ -n "$idl" ] && printf '%s\n' "$idl"
+    a=""; [ "$num" = 00 ] && a=" defguard"
+    printf 'Host defguard-%s%s\n  HostName %s\n  User %s\n' "$node" "$a" "$dg" "$adm"; [ -n "$idl" ] && printf '%s\n' "$idl"
+  done
+  printf '%s\n' "# <<< pve-bootstrap <<<"
+}
+ssh_block_now() { awk '/^# >>> pve-bootstrap >>>$/{p=1} p{print} /^# <<< pve-bootstrap <<<$/{p=0}' "$HOME/.ssh/config" 2>/dev/null; }
 
-$mark
-Host pve
-  HostName $PVE_IP
-  User root
-$idl
-Host nginx
-  HostName $NGINX_IP
-  User root
-$idl
-Host defguard
-  HostName $DEFGUARD_IP
-  User $ADMIN_USER
-$idl
-# <<< pve-bootstrap <<<
-EOF
+# Escribe (o actualiza) el bloque de pve-bootstrap en ~/.ssh/config
+add_ssh_config() {
+  local cfg="$HOME/.ssh/config" rest
+  mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+  [ -f "$cfg" ] || : > "$cfg"
+  # Lo que no es nuestro, tal cual (sin las líneas vacías del final)
+  rest=$(awk '/^# >>> pve-bootstrap >>>$/{s=1} !s{l[++n]=$0; if ($0 != "") last=n} /^# <<< pve-bootstrap <<<$/{s=0}
+              END{for (i = 1; i <= last; i++) print l[i]}' "$cfg")
+  { [ -n "$rest" ] && printf '%s\n\n' "$rest"; ssh_block; } > "$cfg"
   chmod 600 "$cfg"
-  printf '  %s Añadido a ~/.ssh/config: ssh pve · ssh nginx · ssh defguard\n' "$OK"
+  printf '  %s ~/.ssh/config: ' "$OK"
+  all_info | awk -F'|' '{printf "%sssh %s", (NR > 1 ? " · " : ""), $4} END {print ""}'
 }
 
 do_prep_pc() {
   CUR_SECTION=""; header
   printf '  %sPreparar mi PC%s\n\n' "$B" "$N"
-  local have_cfg=0; load_env && have_cfg=1
+  local have_cfg=0 f; f=$(env_files | head -1)
+  [ -n "$f" ] && load_env "$f" && have_cfg=1
   local t=0 a=0 k=0 d=0 s=0
   has terraform && t=1; has ansible && a=1
   if has docker && docker info >/dev/null 2>&1; then d=1; fi
   { [ -n "$SSH_PUB_KEY" ] && [ "$SSH_PUB_KEY" != PENDIENTE ]; } || load_ssh_key
   [ "$SSH_PUB_KEY" != PENDIENTE ] && k=1
-  grep -q "# >>> pve-bootstrap >>>" "$HOME/.ssh/config" 2>/dev/null && s=1
+  [ "$have_cfg" = 1 ] && [ "$(ssh_block_now)" = "$(ssh_block)" ] && s=1
   mark "Terraform" "$t" "no instalado"
   mark "Ansible" "$a" "no instalado"
   mark "Clave SSH" "$k" "no encontrada"
-  mark "Docker (para crear la ISO)" "$d" "no instalado o no arrancado"
-  mark "Accesos en ~/.ssh/config" "$s" "ssh pve / nginx / defguard"
+  mark "Docker (para crear las ISOs)" "$d" "no instalado o no arrancado"
+  mark "Accesos en ~/.ssh/config" "$s" "faltan o no están todos los servidores"
   echo
   if [ $((t + a + k + s)) = 4 ]; then
     printf '  %s Todo listo.\n' "$OK"
@@ -1382,20 +1848,65 @@ do_prep_pc() {
   fi
   if [ "$s" = 0 ]; then
     if [ "$have_cfg" = 1 ]; then add_ssh_config
-    else printf '  %s Los accesos SSH se añaden después de Configurar\n' "$WARN"; fi
+    else printf '  %s Los accesos SSH se añaden cuando tengas algún servidor\n' "$WARN"; fi
   fi
   [ "$d" = 1 ] || printf '  %s Docker lo instalas tú: Docker Desktop u OrbStack (Mac), Docker Desktop (Windows)\n' "$WARN"
   pause
 }
 
-# --- 4. Traer datos del servidor -----------------------------------------------------
+# --- Traer datos de los servidores -------------------------------------------------------
+# Elige un servidor de la lista (o todos los pendientes) → PICKED (archivos .env)
+# pick_servers "título" "pendiente_si" : pendiente_si = datos | cluster
+pick_servers() {
+  local title="$1" what="$2" files=() opts=() pend=() f st
+  PICKED=()
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    load_env "$f" nokey
+    if [ "$what" = cluster ]; then
+      [ "$TIPO" = nodo ] || continue
+      if [ -f "$SRV_PRIV/datos/EN-CLUSTER" ]; then st="ya está en el cluster de $(env_id "$CLUSTER")"
+      else st="se une al cluster de $(env_id "$CLUSTER")"; pend+=("$f"); fi
+    else
+      if [ -f "$SRV_PRIV/datos/INSTALACION-DATOS.md" ]; then st="datos traídos: los vuelvo a pedir"
+      else st="pendiente · $PVE_IP"; pend+=("$f"); fi
+    fi
+    files+=("$f"); opts+=("$SRV_ID|$st")
+  done < <(env_files)
+  if [ ${#files[@]} = 0 ]; then
+    if [ "$what" = cluster ]; then printf '  %s No hay ningún nodo: añade uno en %sServidores → Añadir servidor%s\n' "$WARN" "$B" "$N"
+    else printf '  %s Aún no hay servidores\n' "$WARN"; fi
+    pause; return 1
+  fi
+  if [ ${#files[@]} = 1 ]; then PICKED=("${files[0]}"); return 0; fi
+  local first=()
+  [ ${#pend[@]} -gt 1 ] && first=("Todos los pendientes|${#pend[@]} servidores, uno detrás de otro")
+  menu "$title" "${first[@]}" "${opts[@]}" "Volver|al menú"
+  local k="$MENU_RESULT" nf=${#first[@]}
+  if [ "$k" -lt "$nf" ]; then PICKED=("${pend[@]}")
+  elif [ "$k" -lt $((nf + ${#files[@]})) ]; then PICKED=("${files[$((k - nf))]}")
+  else return 1; fi
+}
+
 do_fetch() {
   CUR_SECTION=""; header
-  printf '  %sTraer datos del servidor%s\n\n' "$B" "$N"
-  load_env || { printf '  %s Primero elige Configurar.\n' "$KO"; pause; return; }
+  printf '  %sTraer datos de los servidores%s\n\n' "$B" "$N"
   has scp || { printf '  %s Falta scp (OpenSSH)\n' "$KO"; pause; return; }
-  mkdir -p "$PRIV/datos"; chmod 700 "$PRIV/datos" 2>/dev/null
-  local dest="$PRIV/datos/INSTALACION-DATOS.md" err
+  pick_servers "¿De qué servidor traigo los datos?" datos || return
+  local f
+  for f in "${PICKED[@]}"; do
+    load_env "$f"; derive
+    fetch_one || break
+  done
+  pause
+}
+
+# Trae /root/INSTALACION-DATOS.md del servidor cargado. Devuelve 1 si lo cancelas.
+fetch_one() {
+  printf '\n  %s%s%s\n' "$B" "$SRV_ID" "$N"
+  mkdir -p "$SRV_PRIV/datos"; chmod 700 "$SRV_PRIV" "$SRV_PRIV/datos" 2>/dev/null
+  local dest="$SRV_PRIV/datos/INSTALACION-DATOS.md" rel err
+  rel="${dest#"$HL_DIR"/}"
   printf '  %sConectando con root@%s...%s\n' "$D" "$PVE_IP" "$N"
   # Espera en vez de fallar: red que aún no responde (o permiso de red local en
   # macOS) y servidor que todavía está terminando el primer arranque
@@ -1408,7 +1919,7 @@ do_fetch() {
     if printf '%s' "$err" | grep -q "IDENTIFICATION HAS CHANGED"; then
       printf '\r\033[2K  %s La huella SSH de %s cambió (normal tras reinstalar)\n' "$WARN" "$PVE_IP"
       menu "¿Borro la huella vieja y reintento?" "Sí|ssh-keygen -R $PVE_IP" "No|volver"
-      [ "$MENU_RESULT" = 0 ] || return
+      [ "$MENU_RESULT" = 0 ] || return 1
       ssh-keygen -R "$PVE_IP" >/dev/null 2>&1; continue
     fi
     if printf '%s' "$err" | grep -qi "no such file"; then
@@ -1419,106 +1930,251 @@ do_fetch() {
       printf '\r\033[2K  %s No pude conectar:\n%s\n' "$KO" "$(printf '%s' "$err" | sed 's/^/    /')"
       printf '%s' "$err" | grep -qi "permission denied" && \
         printf '    %s¿Está tu clave SSH cargada? (ssh-add -l)%s\n' "$D" "$N"
-      pause; return
+      return 0
     fi
     if [ "$waited" -ge "$limit" ]; then
       printf '\r\033[2K  %s Sigo sin poder traer los datos tras %s min.\n' "$KO" "$((limit / 60))"
       printf '    %sMira el progreso: ssh root@%s tail -f /var/log/pve-bootstrap.log%s\n' "$D" "$PVE_IP" "$N"
-      pause; return
+      return 0
     fi
     printf '\r\033[2K  %s %s %s(%s min · Ctrl+C para cancelar)%s' "$WARN" "$msg" "$D" "$((waited / 60))" "$N"
     sleep "$every"; waited=$((waited + every))
   done
   printf '\r\033[2K'
   chmod 600 "$dest"
-  printf '  %s Copiado a tu ordenador: %sinfra/privado/datos/INSTALACION-DATOS.md%s\n' "$OK" "$B" "$N"
-  local tok
-  tok=$(sed -n 's/.*\(terraform@pve!tf=[A-Za-z0-9-]*\).*/\1/p' "$dest" | head -1)
-  if [ -n "$tok" ]; then
-    ( umask 077; printf '%s' "$tok" > "$PRIV/datos/proxmox_token" )
-    printf '  %s Token de Terraform en %sinfra/privado/datos/proxmox_token%s\n' "$OK" "$B" "$N"
+  printf '  %s Copiado a tu ordenador: %sinfra/%s%s\n' "$OK" "$B" "$rel" "$N"
+  # Un nodo recién instalado aún no está en el cluster
+  rm -f "$SRV_PRIV/datos/EN-CLUSTER"
+  if [ "$TIPO" = nodo ]; then
+    printf '  %s Es un nodo: el token de Terraform es el de %s\n' "$OK" "$PRINCIPAL_ID"
   else
-    printf '  %s El archivo no trae token (mira la tabla de estado)\n' "$WARN"
+    local tok
+    tok=$(sed -n 's/.*\(terraform@pve!tf=[A-Za-z0-9-]*\).*/\1/p' "$dest" | head -1)
+    if [ -n "$tok" ]; then
+      ( umask 077; printf '%s' "$tok" > "$SRV_PRIV/datos/proxmox_token" )
+      printf '  %s Token de Terraform en %sinfra/privado/%s/datos/proxmox_token%s\n' "$OK" "$B" "$SRV_ID" "$N"
+    else
+      printf '  %s El archivo no trae token (mira la tabla de estado)\n' "$WARN"
+    fi
   fi
   grep -q "Estado: Todo correcto" "$dest" && printf '  %s El primer arranque terminó sin fallos\n' "$OK" \
     || printf '  %s El primer arranque tuvo fallos: abre el archivo y mira la tabla\n' "$WARN"
   echo
   printf '  Ya tienes los datos en tu ordenador. En el servidor sigue quedando una copia\n'
   printf '  en %s/root/INSTALACION-DATOS.md%s, con todas las contraseñas en texto plano.\n\n' "$B" "$N"
-  menu "¿Borro la copia del servidor?" "Sí, bórrala (Recommended)|ya tengo la mía en infra/privado/datos" "No|la dejo en el servidor"
+  menu "¿Borro la copia del servidor?" "Sí, bórrala (Recommended)|ya tengo la mía en infra/privado/$SRV_ID/datos" "No|la dejo en el servidor"
   if [ "$MENU_RESULT" = 0 ]; then
     ssh -o ConnectTimeout=10 "root@$PVE_IP" 'shred -u /root/INSTALACION-DATOS.md 2>/dev/null || rm -f /root/INSTALACION-DATOS.md' \
-      && printf '  %s Borrada del servidor. Tu copia sigue en infra/privado/datos/\n' "$OK"
+      && printf '  %s Borrada del servidor. Tu copia sigue en infra/privado/%s/datos/\n' "$OK" "$SRV_ID"
   fi
   printf '\n  Ábrelo con: %scat %s%s\n' "$B" "$dest" "$N"
   printf '  %sPasa las contraseñas a tu gestor; el paso a paso de lo que falta está dentro.%s\n' "$D" "$N"
+  [ "$TIPO" = nodo ] && printf '  %sSiguiente: Mi PC → Unir nodos al cluster%s\n' "$D" "$N"
+  return 0
+}
+
+# --- Unir nodos al cluster -----------------------------------------------------------------
+# Se hace desde tu PC y no en el primer arranque: unir un nodo es difícil de deshacer.
+# El nodo se conecta al principal con tu clave SSH (reenvío del agente, ssh -A), así que
+# no hace falta ninguna contraseña. 1Password te pedirá aprobarlo.
+SSH_OPTS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o BatchMode=yes"
+
+do_cluster() {
+  CUR_SECTION=""; header
+  printf '  %sUnir nodos al cluster%s\n\n' "$B" "$N"
+  has ssh || { printf '  %s Falta ssh (OpenSSH)\n' "$KO"; pause; return; }
+  pick_servers "¿Qué nodo uno a su cluster?" cluster || return
+  if ! ssh-add -l >/dev/null 2>&1; then
+    printf '  %s Tu agente SSH no tiene claves (ssh-add -l). El nodo usa tu clave para entrar en el principal:\n' "$KO"
+    printf '    %scarga tu clave (ssh-add, o activa el agente de 1Password) y vuelve.%s\n' "$D" "$N"
+    pause; return
+  fi
+  local f list=""
+  for f in "${PICKED[@]}"; do
+    load_env "$f" nokey; derive
+    list="$list    $SRV_ID ($PVE_IP) → cluster de $PRINCIPAL_ID"$'\n'
+  done
+  printf '  Voy a unir:\n%s\n' "$list"
+  printf '  %s Cada nodo tiene que estar instalado y sin VMs ni contenedores.\n' "$WARN"
+  printf '    %sSu configuración de Proxmox (/etc/pve) se sustituye por la del cluster;%s\n' "$D" "$N"
+  printf '    %ssus discos extra se vuelven a añadir solos. Para separarlo después hay que reinstalarlo.%s\n\n' "$D" "$N"
+  menu "¿Los uno?" "Sí, unirlos|uno detrás de otro" "No|volver al menú"
+  [ "$MENU_RESULT" = 0 ] || return
+  for f in "${PICKED[@]}"; do
+    load_env "$f"; derive
+    join_one || break
+  done
+  # Con 2 nodos, si se apaga uno el otro pierde el quórum y se bloquea
+  if [ -f "$(env_file "$CLUSTER")" ]; then
+    load_env "$(env_file "$CLUSTER")" nokey
+    local total
+    total=$(ssh $SSH_OPTS "root@$PVE_IP" "pvecm nodes 2>/dev/null | awk '\$1 ~ /^[0-9]+\$/' | wc -l" 2>/dev/null | tr -d ' ')
+    if [ "$total" = 2 ]; then
+      echo
+      printf '  %s El cluster tiene 2 nodos: si uno se apaga, el otro se bloquea (sin quórum).\n' "$WARN"
+      printf '    %sAñade un tercer nodo o un QDevice (cualquier equipo pequeño con corosync-qnetd).%s\n' "$D" "$N"
+    fi
+  fi
   pause
+}
+
+# Une el nodo cargado al cluster de su principal. Devuelve 1 si hay que parar.
+join_one() {
+  local nip="$PVE_IP" nnode="$NODE_NAME" nid="$SRV_ID" npriv="$SRV_PRIV" pf out
+  printf '\n  %s%s%s → %s\n' "$B" "$nid" "$N" "$PRINCIPAL_ID"
+  pf=$(env_file "$CLUSTER")
+  [ -f "$pf" ] || { printf '  %s No existe %s\n' "$KO" "$pf"; return 1; }
+  local pip pnode cname
+  pip=$(load_env "$pf" nokey; echo "$PVE_IP"); pnode=$(load_env "$pf" nokey; echo "$NODE_NAME")
+  cname=$(printf '%s' "$pnode" | cut -c1-15)
+
+  # 1. Los dos responden
+  if ! ssh $SSH_OPTS "root@$pip" true 2>/dev/null; then
+    printf '  %s No puedo entrar en el principal (root@%s). ¿Está encendido? Prueba antes Traer datos.\n' "$KO" "$pip"; return 1
+  fi
+  if ! ssh $SSH_OPTS "root@$nip" true 2>/dev/null; then
+    printf '  %s No puedo entrar en el nodo (root@%s). ¿Está instalado? Prueba antes Traer datos.\n' "$KO" "$nip"; return 1
+  fi
+  printf '  %s Conexión con %s y %s\n' "$OK" "$pip" "$nip"
+
+  # 2. ¿Ya está dentro?
+  if ssh $SSH_OPTS "root@$pip" "pvecm nodes 2>/dev/null" | awk '{print $3}' | grep -qx "$nnode"; then
+    printf '  %s %s ya está en el cluster\n' "$OK" "$nnode"
+    : > "$npriv/datos/EN-CLUSTER"; return 0
+  fi
+  if ssh $SSH_OPTS "root@$nip" "test -f /etc/pve/corosync.conf"; then
+    printf '  %s %s ya está en OTRO cluster. Para cambiarlo hay que reinstalarlo.\n' "$KO" "$nnode"; return 1
+  fi
+
+  # 3. El nodo tiene que estar vacío
+  out=$(ssh $SSH_OPTS "root@$nip" "qm list 2>/dev/null | tail -n +2; pct list 2>/dev/null | tail -n +2")
+  if [ -n "$out" ]; then
+    printf '  %s El nodo tiene VMs o contenedores; bórralos o muévelos antes:\n%s\n' "$KO" "$(printf '%s' "$out" | sed 's/^/    /')"
+    return 1
+  fi
+
+  # 4. El cluster existe (si no, lo creo en el principal)
+  if ! ssh $SSH_OPTS "root@$pip" "test -f /etc/pve/corosync.conf"; then
+    printf '  %sCreando el cluster «%s» en %s...%s\n' "$D" "$cname" "$pnode" "$N"
+    ssh $SSH_OPTS "root@$pip" "pvecm create '$cname'" >/dev/null 2>&1 \
+      || { printf '  %s No pude crear el cluster (mira: ssh root@%s pvecm status)\n' "$KO" "$pip"; return 1; }
+    printf '  %s Cluster «%s» creado en %s\n' "$OK" "$cname" "$pnode"
+  fi
+
+  # 5. Unir: el nodo entra en el principal por SSH con tu clave (ssh -A)
+  printf '  %sUniendo %s (si usas 1Password, aprueba el uso de la clave)...%s\n' "$D" "$nnode" "$N"
+  ssh -A $SSH_OPTS "root@$nip" "ssh $SSH_OPTS root@$pip true" >/dev/null 2>&1 \
+    || { printf '  %s El nodo no puede entrar en el principal con tu clave (¿reenvío del agente bloqueado?)\n' "$KO"; return 1; }
+  if ! out=$(ssh -A $SSH_OPTS "root@$nip" "pvecm add $pip --use_ssh 1" 2>&1); then
+    printf '  %s pvecm add falló:\n%s\n' "$KO" "$(printf '%s' "$out" | tail -n 15 | sed 's/^/    /')"; return 1
+  fi
+  local i=0
+  while [ "$i" -lt 24 ]; do
+    ssh $SSH_OPTS "root@$pip" "pvecm nodes 2>/dev/null" | awk '{print $3}' | grep -qx "$nnode" && break
+    sleep 5; i=$((i + 1))
+  done
+  [ "$i" -lt 24 ] || { printf '  %s %s no aparece en el cluster tras 2 min (mira: ssh root@%s pvecm status)\n' "$KO" "$nnode" "$pip"; return 1; }
+  printf '  %s %s está en el cluster de %s\n' "$OK" "$nnode" "$pnode"
+
+  # 6. Almacenamiento: la configuración del cluster es una sola. Los datosN del principal
+  # pasan a ser solo suyos, y los discos extra del nodo se añaden como datosN-<nodo>
+  out=$(ssh $SSH_OPTS "root@$nip" "PNODE='$pnode' NNODE='$nnode' bash -s" <<'REMOTO' 2>&1
+set -u
+cfg=/etc/pve/storage.cfg
+# datosN sin "nodes": eran del principal (al unirse, el nodo los vería como suyos)
+for id in $(awk '/^[^[:space:]]/ {if (id != "" && !nodes) print id; id=""}
+                 /^dir: datos[0-9]+$/ {id=$2; nodes=0; next}
+                 id != "" && /^[[:space:]]+nodes / {nodes=1}
+                 END {if (id != "" && !nodes) print id}' "$cfg"); do
+  pvesm set "$id" --nodes "$PNODE" && echo "OK $id solo en $PNODE"
+done
+low=$(printf '%s' "$NNODE" | tr 'A-Z' 'a-z')
+for path in $(awk '$2 ~ "^/mnt/datos[0-9]+$" {print $2}' /etc/fstab); do
+  name="${path##*/}-$low"
+  grep -q "^dir: $name\$" "$cfg" && continue
+  pvesm add dir "$name" --path "$path" --nodes "$NNODE" --is_mountpoint yes \
+    --content images,rootdir,iso,vztmpl,backup,snippets && echo "OK $name ($path) en $NNODE"
+done
+REMOTO
+)
+  printf '%s\n' "$out" | sed -n 's/^OK \(.*\)/  '"$OK"' Almacenamiento: \1/p'
+  printf '%s\n' "$out" | grep -v '^OK ' | grep -q . && printf '  %s Revisa los almacenamientos:\n%s\n' "$WARN" "$(printf '%s' "$out" | grep -v '^OK ' | sed 's/^/    /')"
+  : > "$npriv/datos/EN-CLUSTER"
+  printf '  %s Listo. Desde ahora %s se gestiona con terraform/%s (node_name = "%s")\n' "$OK" "$nnode" "$PRINCIPAL_ID" "$nnode"
+  return 0
 }
 
 # --- Programa principal ---------------------------------------------------------------
 main() {
   detect_os
   check_tools
-  # --solo-config: comportamiento antiguo, solo genera infra/ (sin ISO)
-  if [ "$SOLO_CONFIG" = 1 ]; then configure_from_file; exit $?; fi
-  # --config: valida el archivo, genera infra/ y crea la ISO
+  if [ -n "$CONFIG_ARG" ] && [ -z "$(env_num "$CFG_FILE")" ]; then
+    die "El archivo tiene que llamarse pve-bootstrap.env (servidor 00) o pve-bootstrap-01.env, -02.env..."
+  fi
+  # --solo-config: valida y genera infra/ (todos los .env, o el de --config), sin ISO
+  if [ "$SOLO_CONFIG" = 1 ]; then
+    CUR_SECTION=""; header
+    if [ -n "$CONFIG_ARG" ]; then
+      [ -f "$CFG_FILE" ] || die "No existe $CFG_FILE"
+      generate_from_files "$CFG_FILE"; exit $?
+    fi
+    local all=() f
+    while IFS= read -r f; do [ -n "$f" ] && all+=("$f"); done < <(env_files)
+    [ ${#all[@]} -gt 0 ] || die "No hay ningún .env (copia pve-bootstrap.env.example a pve-bootstrap.env y rellénalo)."
+    generate_from_files "${all[@]}"; exit $?
+  fi
+  # --config: valida el archivo, genera su carpeta y crea su ISO
   if [ -n "$CONFIG_ARG" ]; then
-    configure_from_file || exit 1
-    do_iso; exit $?
+    [ -f "$CFG_FILE" ] || die "No existe $CFG_FILE (copia pve-bootstrap.env.example a pve-bootstrap.env y rellénalo)."
+    CUR_SECTION=""; header
+    generate_from_files "$CFG_FILE" || exit 1
+    make_isos "$CFG_FILE"; exit 0
   fi
   alt_on
-  if [ "$MODE" = auto ]; then do_configure auto; fi
+  if [ "$MODE" = auto ]; then MODE=""; do_add auto; fi
   while :; do
     CUR_SECTION=""; header
-    show_tools
+    show_status
     menu "¿Qué quieres hacer?" \
-      "Iniciar|configurar y crear la ISO" \
-      "Conectar mi PC|preparar tu PC y traer datos del servidor" \
-      "Mantenimiento|rehacer la ISO" \
+      "Servidores|añadir, editar y crear las ISOs" \
+      "Mi PC|preparar, traer datos y unir nodos" \
       "Salir|"
     case "$MENU_RESULT" in
-      0) menu_iniciar ;;
-      1) menu_conectar ;;
-      2) menu_mantenimiento ;;
+      0) menu_servidores ;;
+      1) menu_mipc ;;
       *) alt_off; exit 0 ;;
     esac
   done
 }
 
 # Submenús del menú principal. "Volver" (o cualquier otra salida) regresa al principal
-menu_iniciar() {
+menu_servidores() {
   CUR_SECTION=""; header
-  menu "¿Cómo lo configuro?" \
-    "Guiado|te pregunto cada dato, guardo y creo la ISO" \
-    "Automático|valores típicos, guardo y creo la ISO" \
-    "Usar pve-bootstrap.env|valido el archivo, guardo y creo la ISO" \
+  show_status
+  menu "¿Qué hago?" \
+    "Añadir servidor|independiente o nodo de un cluster; guardo y creo su ISO" \
+    "Editar un servidor|vuelvo a preguntar con sus datos y rehago su ISO" \
+    "Crear ISOs desde los .env|valido todos y creo las que elijas" \
     "Volver|al menú principal"
   case "$MENU_RESULT" in
-    0) do_configure guided ;;
-    1) do_configure auto ;;
-    2) do_from_file ;;
+    0) do_add ;;
+    1) do_edit ;;
+    2) do_isos ;;
   esac
 }
 
-menu_conectar() {
+menu_mipc() {
   CUR_SECTION=""; header
+  show_status
   menu "¿Qué hago?" \
     "Preparar mi PC|Terraform, Ansible, SSH" \
-    "Traer datos del servidor|contraseñas y token tras instalar" \
+    "Traer datos|contraseñas y token de cada servidor tras instalar" \
+    "Unir nodos al cluster|cada nodo con su servidor principal" \
     "Volver|al menú principal"
   case "$MENU_RESULT" in
     0) do_prep_pc ;;
     1) do_fetch ;;
-  esac
-}
-
-menu_mantenimiento() {
-  CUR_SECTION=""; header
-  menu "¿Qué hago?" \
-    "Rehacer la ISO|con la configuración que ya existe, sin volver a configurar" \
-    "Volver|al menú principal"
-  case "$MENU_RESULT" in
-    0) do_iso ;;
+    2) do_cluster ;;
   esac
 }
 

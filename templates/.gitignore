@@ -1,14 +1,14 @@
-# Carpeta privada (certificados, ISOs, contraseñas, datos del servidor)
+# Carpeta privada (certificados, ISOs, contraseñas, datos de los servidores)
 privado/*
 !privado/.gitignore
 !privado/README.md
 
-# Terraform
-terraform/.terraform/
-terraform/.terraform.lock.hcl
-terraform/*.tfstate
-terraform/*.tfstate.*
-terraform/*.tfvars
+# Terraform (una carpeta por servidor; el estado puede tener secretos)
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
 
 # Por si acaso
 *.iso

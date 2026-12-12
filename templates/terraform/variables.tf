@@ -1,6 +1,13 @@
 variable "node_name" {
-  type    = string
-  default = "@@NODE_NAME@@"
+  description = "Nodo de este servidor"
+  type        = string
+  default     = "@@NODE_NAME@@"
+}
+
+variable "nodes" {
+  description = "Todos los nodos del cluster (este servidor y los que se le unan)"
+  type        = list(string)
+  default     = @@CLUSTER_NODES@@
 }
 
 variable "pve_ip" {

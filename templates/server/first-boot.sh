@@ -15,6 +15,9 @@ WORK=/root/pve-bootstrap
 mkdir -p "$WORK" && chmod 700 "$WORK"
 
 # --- Configuración -----------------------------------------------------------
+SRV_ID='@@SRV_ID@@'
+TIPO='@@TIPO@@'              # independiente = con Defguard y nginx · nodo = solo Proxmox
+PRINCIPAL_ID='@@PRINCIPAL_ID@@'
 NODE_NAME='@@NODE_NAME@@'
 PVE_IP='@@PVE_IP@@'
 PREFIX='@@PREFIX@@'
@@ -70,18 +73,56 @@ CERT_MODE="tus certificados"
 WORK_NOTE="- Puedes repetir este script: \`bash $WORK/first-boot.sh\`"
 
 write_datos() {
-  local estado="Todo correcto"
+  local estado="Todo correcto" accesos servicios falta logs
   [ "$FAILED" = 1 ] && estado="Hubo fallos: mira la tabla y el log"
+  logs="- Log completo: \`/var/log/pve-bootstrap.log\`"
+  [ "$TIPO" = nodo ] || logs="$logs
+- Log de la VM: \`ssh $ADMIN_USER@$DEFGUARD_IP sudo cat /var/log/cloud-init-output.log\`"
+  if [ "$TIPO" = nodo ]; then
+    accesos="| Proxmox web https://$PVE_IP:8006 | root (Linux PAM) | la que elegiste al crear la ISO |
+| Proxmox web | $ADMIN_USER (Linux PAM) | \`$ADMIN_PW\` (tras unirlo, la web usa los usuarios del cluster) |
+| SSH al host | root o $ADMIN_USER | solo con tu clave SSH |
+
+Token de Terraform: el de \`$PRINCIPAL_ID\` (este nodo se gestiona desde su Terraform)."
+    servicios="| Proxmox (nodo) | https://$PVE_IP:8006 |
+| Cluster | se une al de \`$PRINCIPAL_ID\` |"
+    falta="1. **Unirlo al cluster** desde tu ordenador: \`bash pve-bootstrap.sh\` → **Mi PC → Unir nodos al cluster**.
+   Antes no crees VMs ni contenedores aquí: un nodo tiene que estar vacío para unirse.
+2. **Reinicia el host** cuando puedas, para cargar el kernel actualizado."
+  else
+    accesos="| Proxmox web https://$PVE_IP:8006 | root (Linux PAM) | la que elegiste al crear la ISO |
+| Proxmox web | $ADMIN_USER (Linux PAM) | \`$ADMIN_PW\` |
+| SSH al host | root o $ADMIN_USER | solo con tu clave SSH |
+| CT $NGINX_VMID nginx (consola) | root | \`$CT_ROOT_PW\` |
+| VM $DEFGUARD_VMID Defguard (consola) | $ADMIN_USER | \`$ADMIN_PW\` (SSH solo con clave) |
+| PostgreSQL de Defguard | defguard | \`$DB_PW\` |
+
+Token de Terraform: \`$TOKEN\`"
+    servicios="| Proxmox | https://$PVE_IP:8006 |
+| nginx (CT $NGINX_VMID) | $NGINX_IP — certificados: $CERT_MODE |
+| Defguard (VM $DEFGUARD_VMID) | $DEFGUARD_IP |
+| Panel de Defguard | https://$PANEL_DOMAIN (solo LAN/VPN) |
+| Enrollment | https://$ENROLL_DOMAIN |
+| VPN | $VPN_DOMAIN:$WG_PORT/udp — red $VPN_CIDR |"
+    falta="1. **Router:** TCP 80 y 443 → $NGINX_IP · UDP $WG_PORT → $DEFGUARD_IP
+2. **DNS:** \`$ENROLL_DOMAIN\` → tu IP pública · \`$VPN_DOMAIN\` → tu IP pública
+   (sin proxy de Cloudflare) · \`$PANEL_DOMAIN\` → $NGINX_IP (sin proxy)
+3. **Asistente de Defguard:** abre https://$PANEL_DOMAIN desde tu LAN.
+   Enrollment: https://$ENROLL_DOMAIN · Edge y Gateway: nombres de servicio
+   \`edge\` y \`gateway\` · VPN: red $VPN_CIDR, endpoint $VPN_DOMAIN, puerto $WG_PORT,
+   redes permitidas $LAN_CIDR
+4. **Reinicia el host** cuando puedas, para cargar el kernel actualizado."
+  fi
   ( umask 077
   cat > "$DATOS" <<EOF
-# Datos de la instalación
+# Datos de la instalación de $SRV_ID
 
 Generado el $(date '+%Y-%m-%d %H:%M') por first-boot.sh. **Estado: $estado.**
 
 > Llévate este archivo y bórralo del servidor. Desde tu ordenador:
-> \`bash pve-bootstrap.sh\` → opción **Traer datos del servidor**, o a mano:
+> \`bash pve-bootstrap.sh\` → **Mi PC → Traer datos**, o a mano:
 >
->     scp root@$PVE_IP:/root/INSTALACION-DATOS.md privado/datos/
+>     scp root@$PVE_IP:/root/INSTALACION-DATOS.md infra/privado/$SRV_ID/datos/
 >     ssh root@$PVE_IP shred -u /root/INSTALACION-DATOS.md
 
 ## Estado
@@ -93,41 +134,21 @@ $ROWS
 
 | Qué | Usuario | Contraseña / token |
 |---|---|---|
-| Proxmox web https://$PVE_IP:8006 | root (Linux PAM) | la que elegiste al crear la ISO |
-| Proxmox web | $ADMIN_USER (Linux PAM) | \`$ADMIN_PW\` |
-| SSH al host | root o $ADMIN_USER | solo con tu clave SSH |
-| CT $NGINX_VMID nginx (consola) | root | \`$CT_ROOT_PW\` |
-| VM $DEFGUARD_VMID Defguard (consola) | $ADMIN_USER | \`$ADMIN_PW\` (SSH solo con clave) |
-| PostgreSQL de Defguard | defguard | \`$DB_PW\` |
-
-Token de Terraform: \`$TOKEN\`
+$accesos
 
 ## Servicios
 
 | Servicio | Dirección |
 |---|---|
-| Proxmox | https://$PVE_IP:8006 |
-| nginx (CT $NGINX_VMID) | $NGINX_IP — certificados: $CERT_MODE |
-| Defguard (VM $DEFGUARD_VMID) | $DEFGUARD_IP |
-| Panel de Defguard | https://$PANEL_DOMAIN (solo LAN/VPN) |
-| Enrollment | https://$ENROLL_DOMAIN |
-| VPN | $VPN_DOMAIN:$WG_PORT/udp — red $VPN_CIDR |
+$servicios
 
 ## Lo que falta (a mano)
 
-1. **Router:** TCP 80 y 443 → $NGINX_IP · UDP $WG_PORT → $DEFGUARD_IP
-2. **DNS:** \`$ENROLL_DOMAIN\` → tu IP pública · \`$VPN_DOMAIN\` → tu IP pública
-   (sin proxy de Cloudflare) · \`$PANEL_DOMAIN\` → $NGINX_IP (sin proxy)
-3. **Asistente de Defguard:** abre https://$PANEL_DOMAIN desde tu LAN.
-   Enrollment: https://$ENROLL_DOMAIN · Edge y Gateway: nombres de servicio
-   \`edge\` y \`gateway\` · VPN: red $VPN_CIDR, endpoint $VPN_DOMAIN, puerto $WG_PORT,
-   redes permitidas $LAN_CIDR
-4. **Reinicia el host** cuando puedas, para cargar el kernel actualizado.
+$falta
 
 ## Si algo falló
 
-- Log completo: \`/var/log/pve-bootstrap.log\`
-- Log de la VM: \`ssh $ADMIN_USER@$DEFGUARD_IP sudo cat /var/log/cloud-init-output.log\`
+$logs
 $WORK_NOTE
 EOF
   )
@@ -183,6 +204,10 @@ if systemctl reload ssh; then ok "Usuario $ADMIN_USER y SSH solo con clave"; els
 
 # --- 4. Usuarios de Proxmox y token ------------------------------------------------
 step "Usuarios de Proxmox y token de Terraform"
+if [ "$TIPO" = nodo ]; then
+  # Al unirse al cluster, los usuarios y tokens de Proxmox pasan a ser los del principal
+  ok "Nodo: usuarios de Proxmox y token de Terraform vienen de $PRINCIPAL_ID al unirlo al cluster"
+else
 pveum user add "$ADMIN_USER@pam" 2>/dev/null
 pveum acl modify / --users "$ADMIN_USER@pam" --roles Administrator
 pveum user add terraform@pve 2>/dev/null
@@ -192,6 +217,7 @@ TV=$(pveum user token add terraform@pve tf --privsep 0 --output-format json 2>/d
      | perl -MJSON::PP -e 'local $/; my $d = decode_json(<STDIN>); print $d->{value}' 2>/dev/null)
 if [ -n "$TV" ]; then TOKEN="terraform@pve!tf=$TV"; ok "Usuario web $ADMIN_USER@pam y token de Terraform"
 else fail "Token de Terraform"; fi
+fi
 
 # --- 5. Almacenamiento e imágenes ---------------------------------------------------
 step "Plantilla Debian 13 e imagen cloud"
@@ -283,6 +309,8 @@ EOF
   else ok "Entradas de arranque UEFI en orden"; fi
 fi
 
+# --- 6-8. Defguard y nginx (solo servidores independientes) ---------------------------
+if [ "$TIPO" != nodo ]; then
 # --- 6. VM de Defguard ----------------------------------------------------------------
 step "VM $DEFGUARD_VMID de Defguard"
 mkdir -p /var/lib/vz/snippets
@@ -362,6 +390,9 @@ if curl -sk -o /dev/null --max-time 5 --resolve "$PANEL_DOMAIN:443:$NGINX_IP" "h
   ok "nginx sirve el panel de Defguard"
 else
   fail "nginx no responde para $PANEL_DOMAIN"
+fi
+else
+  ok "Nodo: sin Defguard ni nginx (están en $PRINCIPAL_ID)"
 fi
 
 # --- 9. Resultado -----------------------------------------------------------------------
