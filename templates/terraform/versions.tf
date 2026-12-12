@@ -14,7 +14,7 @@ provider "proxmox" {
   insecure = true # certificado autofirmado de Proxmox
 
   # El token NO va aquí: Terraform lo lee de PROXMOX_VE_API_TOKEN. Desde esta carpeta:
-  #   export PROXMOX_VE_API_TOKEN="$(cat ../../../secrets/data/@@SRV_ID@@/proxmox_token)"
+  #   export PROXMOX_VE_API_TOKEN="$(cat ../../../infra/secrets/data/@@SRV_ID@@/proxmox_token)"
   # o desde tu gestor de contraseñas (mira infra/README.md → Terraform)
 
   ssh {

@@ -3,7 +3,8 @@
 pve-bootstrap.env
 pve-bootstrap-*.env
 
-# Lo que genera el script
+# Lo que genera el script: tu entorno de trabajo (iac/) y lo generado y privado (infra/)
+iac/
 infra/
 infra-*.zip
 infra-*.tar.gz

@@ -96,12 +96,12 @@ bash pve-bootstrap.sh --config pve-bootstrap.env
 ```
 
 Valida todos los valores (IPs en la misma red, sin duplicados, VPN sin solaparse
-con la LAN…) y genera `infra/` directamente. Los `.env` están en `.gitignore`.
+con la LAN…) y genera `iac/` e `infra/` directamente. Los `.env` están en `.gitignore`.
 
 | Opción | Efecto |
 |---|---|
 | `--config ARCHIVO` | Valida ese `.env` (y que no choque con los demás), genera su carpeta y crea su ISO |
-| `--solo-config` | Valida todos los `.env` (o solo el de `--config`) y regenera `infra/`, sin crear ISOs |
+| `--solo-config` | Valida todos los `.env` (o solo el de `--config`) y regenera `iac/` e `infra/`, sin crear ISOs |
 | `--auto` | Añadir servidor con valores típicos; solo pregunta lo imprescindible |
 | `--simple` | Menús con números en vez de flechas |
 | `--no-color` | Sin colores (también `NO_COLOR=1`) |
@@ -129,9 +129,8 @@ El registro completo queda en `/var/log/pve-bootstrap.log`.
 ## Estructura generada
 
 ```
-infra/
-├── README.md              el único README: carpetas, pasos y ficha de cada servidor
-├── iac/                   Infrastructure as Code: donde trabajas
+pve-bootstrap/             (la carpeta del proyecto)
+├── iac/                   Infrastructure as Code: TU ENTORNO DE TRABAJO
 │   ├── terraform/
 │   │   ├── ejemplo-vm.tf.example
 │   │   └── 00-pve01/      un Terraform (y un state) por servidor independiente;
@@ -139,22 +138,24 @@ infra/
 │   └── ansible/
 │       ├── playbooks/     actualizar.yml, update-certs.yml
 │       └── inventory/     pve-bootstrap.yml (todos los servidores) y los tuyos
-├── bootstrap/             lo que va dentro de cada ISO (se rehace al guardar)
-│   ├── 00-pve01/          answer.toml, first-boot.sh…
-│   └── 01-pve02/
-└── secrets/               en .gitignore
-    ├── certs/             tus certificados (para todos; o certs/NN-nombre/ para uno)
-    ├── isos/              la ISO oficial y la de cada servidor (00-pve01.iso…)
-    └── data/00-pve01/     contraseñas y token que genera el servidor
+└── infra/                 LO QUE GENERA EL SCRIPT
+    ├── README.md          carpetas, pasos y ficha de cada servidor
+    ├── bootstrap/         lo que va dentro de cada ISO (se rehace al guardar)
+    │   ├── 00-pve01/      answer.toml, first-boot.sh…
+    │   └── 01-pve02/
+    └── secrets/
+        ├── certs/         tus certificados (para todos; o certs/NN-nombre/ para uno)
+        ├── isos/          la ISO oficial y la de cada servidor (00-pve01.iso…)
+        └── data/00-pve01/ contraseñas y token que genera el servidor
 ```
 
-**Quién toca qué:** en `iac/` trabajas tú. Lo que crea el script ahí se crea una vez y ya
-es tuyo; solo rehace `pve-bootstrap.auto.tfvars` y `inventory/pve-bootstrap.yml`.
-`bootstrap/` es del script y se rehace entero. La configuración de cada servidor vive
-solo en su `.env`.
+**Quién toca qué:** en `iac/` trabajas tú. Todo es tuyo menos lo que empieza por
+`pve-bootstrap.` (`pve-bootstrap.auto.tfvars` e `inventory/pve-bootstrap.yml`), que el
+script rehace; lo demás que crea ahí se crea una vez. `infra/` es del script. La
+configuración de cada servidor vive solo en su `.env`.
 
-`infra/` puede usarse como repositorio privado de tu infraestructura: su
-`.gitignore` ya excluye `secrets/` y el state de Terraform.
+`iac/` e `infra/` están en el `.gitignore` del proyecto. `iac/` puede ser tu propio
+repositorio git: trae su `.gitignore` para el state de Terraform.
 
 ## Seguridad
 

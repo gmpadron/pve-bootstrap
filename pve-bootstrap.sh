@@ -48,10 +48,11 @@ pve-bootstrap.sh — Proxmox + Defguard instalados desde una sola ISO
   --no-color  sin colores (también con NO_COLOR=1)
 
 Varios servidores: pve-bootstrap.env es el 00, pve-bootstrap-01.env el 01...
-Todo se guarda en ./infra:
-  iac/        Terraform y Ansible: donde trabajas (el script no pisa tus cambios)
-  bootstrap/  lo que va dentro de la ISO de cada servidor (se rehace al guardar)
-  secrets/    certificados, ISOs, contraseñas y tokens (en .gitignore)
+Lo que se genera:
+  ./iac/              Terraform y Ansible: donde trabajas (el script no pisa tus cambios)
+  ./infra/bootstrap/  lo que va dentro de la ISO de cada servidor (se rehace al guardar)
+  ./infra/secrets/    certificados, ISOs, contraseñas y tokens
+Las dos carpetas están en el .gitignore del proyecto.
 EOF
       exit 0 ;;
     *) printf 'Opción desconocida: %s (usa --help)\n' "$arg"; exit 1 ;;
@@ -65,8 +66,9 @@ CFG_FILE="$(pwd)/pve-bootstrap.env"
 [ -n "$CONFIG_ARG" ] && case "$CONFIG_ARG" in /*) CFG_FILE="$CONFIG_ARG" ;; *) CFG_FILE="$(pwd)/$CONFIG_ARG" ;; esac
 # Carpeta donde están los .env: pve-bootstrap.env (servidor 00), pve-bootstrap-01.env (01)...
 CFG_DIR="$(dirname "$CFG_FILE")"
-HL_DIR="$(pwd)/infra"
-PRIV="$HL_DIR/secrets"      # certs/, isos/ y data/NN-nombre/ (en .gitignore)
+HL_DIR="$(pwd)/infra"       # lo que genera el script: README.md, bootstrap/ y secrets/
+PRIV="$HL_DIR/secrets"      # certs/, isos/ y data/NN-nombre/
+IAC_DIR="$(pwd)/iac"        # tu entorno de trabajo: terraform/ y ansible/
 
 # --- Paleta ------------------------------------------------------------------
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -563,7 +565,7 @@ $info
 EOF
   fi
   local c=0; [ -f "$PRIV/certs/fullchain.pem" ] && [ -f "$PRIV/certs/privkey.pem" ] && c=1
-  mark "Certificados en secrets/certs" "$c" "opcional: sin ellos, autofirmado temporal"
+  mark "Certificados en infra/secrets/certs" "$c" "opcional: sin ellos, autofirmado temporal"
   echo
 }
 
@@ -660,13 +662,13 @@ set_server() {
   SRV_DIR="$HL_DIR/bootstrap/$SRV_ID"      # lo que va en la ISO
   SRV_DATA="$PRIV/data/$SRV_ID"            # contraseñas, token, marcas
   SRV_ISO="$PRIV/isos/$SRV_ID.iso"
-  TF_DIR="$HL_DIR/iac/terraform/$SRV_ID"
+  TF_DIR="$IAC_DIR/terraform/$SRV_ID"
 }
 
 # Si cambiaste el nombre del nodo, sus carpetas (NN-nombre) se renombran en vez de duplicarse
 fix_srv_dirs() {
   local base d
-  for base in "$HL_DIR/bootstrap" "$HL_DIR/iac/terraform" "$PRIV/data" "$PRIV/certs"; do
+  for base in "$HL_DIR/bootstrap" "$IAC_DIR/terraform" "$PRIV/data" "$PRIV/certs"; do
     for d in "$base/$SRV_NUM"-*; do
       [ -d "$d" ] && [ "$d" != "$base/$SRV_ID" ] && [ ! -e "$base/$SRV_ID" ] && mv "$d" "$base/$SRV_ID"
     done
@@ -1009,12 +1011,12 @@ write_tf() {
   render_once "$TPL_DIR/terraform/versions.tf"  "$TF_DIR/versions.tf"
   render_once "$TPL_DIR/terraform/variables.tf" "$TF_DIR/variables.tf"
   render "$TPL_DIR/terraform/pve-bootstrap.auto.tfvars" "$TF_DIR/pve-bootstrap.auto.tfvars"
-  render_once "$TPL_DIR/terraform/ejemplo-vm.tf.example" "$HL_DIR/iac/terraform/ejemplo-vm.tf.example"
+  render_once "$TPL_DIR/terraform/ejemplo-vm.tf.example" "$IAC_DIR/terraform/ejemplo-vm.tf.example"
 }
 
 # Inventario de Ansible con todos los servidores (se rehace; tus hosts, en otro archivo de inventory/)
 write_inventory() {
-  mkdir -p "$HL_DIR/iac/ansible/inventory"
+  mkdir -p "$IAC_DIR/ansible/inventory"
   all_info | awk -F'|' '
     NF > 4 { n++; node[n]=$4; ip[n]=$5; tipo[n]=$2; ngx[n]=$7; dg[n]=$8; adm[n]=$10 }
     function grp(name, kind,   i, c) {
@@ -1034,7 +1036,7 @@ write_inventory() {
       print "all:"
       print "  children:"
       grp("proxmox", "proxmox"); grp("nginx", "nginx"); grp("defguard", "defguard")
-    }' > "$HL_DIR/iac/ansible/inventory/pve-bootstrap.yml"
+    }' > "$IAC_DIR/ansible/inventory/pve-bootstrap.yml"
 }
 
 # Sección del README para el servidor cargado
@@ -1056,10 +1058,10 @@ readme_server() {
     printf '| Terraform | `iac/terraform/%s/` |\n' "$SRV_ID"
   fi
   printf '| Usuario | `%s` (%s) |\n' "$ADMIN_USER" "$ADMIN_EMAIL"
-  printf '| Archivos | ISO `secrets/isos/%s.iso` · datos `secrets/data/%s/` |\n\n' "$SRV_ID" "$SRV_ID"
+  printf '| Archivos | ISO `infra/secrets/isos/%s.iso` · datos `infra/secrets/data/%s/` |\n\n' "$SRV_ID" "$SRV_ID"
 }
 
-# README único de infra/: carpetas, cómo se usa y un resumen de cada servidor
+# README de infra/: carpetas, cómo se usa y un resumen de cada servidor
 write_readme() {
   local f
   {
@@ -1068,28 +1070,34 @@ write_readme() {
 
 Generado por \`pve-bootstrap.sh\` el $GEN_DATE. Se rehace cada vez que guardas un servidor:
 no lo edites. La configuración de cada servidor está en su \`.env\` (\`pve-bootstrap.env\` es
-el 00, \`pve-bootstrap-01.env\` el 01…).
+el 00, \`pve-bootstrap-01.env\` el 01…). Las rutas de este README son desde la carpeta del
+proyecto.
 
 ## Carpetas
 
-| Carpeta | Qué hay | Quién la cambia | ¿A git? |
-|---|---|---|---|
-| \`iac/terraform/NN-nombre/\` | Terraform de cada servidor independiente (y de sus nodos) | Tú. El script solo rehace \`pve-bootstrap.auto.tfvars\` | Sí, sin el state |
-| \`iac/ansible/\` | Playbooks e inventario | Tú. El script solo rehace \`inventory/pve-bootstrap.yml\` | Sí |
-| \`bootstrap/NN-nombre/\` | Lo que va dentro de la ISO de cada servidor | El script (se rehace entero) | Sí |
-| \`secrets/\` | \`certs/\`, \`isos/\` y \`data/NN-nombre/\` (contraseñas, token) | Tú y el script | **No** |
+| Carpeta | Qué hay | Quién la cambia |
+|---|---|---|
+| \`iac/terraform/NN-nombre/\` | Terraform de cada servidor independiente (y de sus nodos) | Tú. El script solo rehace \`pve-bootstrap.auto.tfvars\` |
+| \`iac/ansible/\` | Playbooks e inventario | Tú. El script solo rehace \`inventory/pve-bootstrap.yml\` |
+| \`infra/bootstrap/NN-nombre/\` | Lo que va dentro de la ISO de cada servidor | El script (se rehace entero) |
+| \`infra/secrets/\` | \`certs/\`, \`isos/\` y \`data/NN-nombre/\` (contraseñas, token) | Tú y el script |
 
-Lo que el script crea en \`iac/\` (\`versions.tf\`, \`variables.tf\`, playbooks…) se crea una vez y
-ya es tuyo. Si quieres la versión nueva de alguno, bórralo y vuelve a guardar un servidor.
+\`iac/\` e \`infra/\` están en el \`.gitignore\` del proyecto. \`iac/\` puede ser tu propio
+repositorio git (ya trae su \`.gitignore\` para el state); \`infra/secrets/\` nunca debe ir a git.
+
+En \`iac/\`, todo es tuyo menos lo que empieza por \`pve-bootstrap.\`: lo demás que crea el
+script (\`versions.tf\`, \`variables.tf\`, playbooks…) se crea una vez y no se vuelve a tocar.
+Si quieres la versión nueva de alguno, bórralo y vuelve a guardar un servidor.
 
 ## Instalar un servidor
 
-1. **Servidores → Crear ISOs**: crea \`secrets/isos/NN-nombre.iso\` con lo de \`bootstrap/NN-nombre/\`
-   y tus certificados (\`secrets/certs/\`, o \`secrets/certs/NN-nombre/\` si ese servidor usa otros).
+1. **Servidores → Crear ISOs**: crea \`infra/secrets/isos/NN-nombre.iso\` con lo de
+   \`infra/bootstrap/NN-nombre/\` y tus certificados (\`infra/secrets/certs/\`, o
+   \`infra/secrets/certs/NN-nombre/\` si ese servidor usa otros).
 2. Grábala en un USB (balenaEtcher), arranca el servidor desde él y elige **Automated
    Installation**. ⚠️ Borra el disco que pone en su ficha (abajo).
 3. Espera 20-30 min: el primer arranque lo configura todo.
-4. **Mi PC → Traer datos**: copia sus contraseñas y su token a \`secrets/data/NN-nombre/\`.
+4. **Mi PC → Traer datos**: copia sus contraseñas y su token a \`infra/secrets/data/NN-nombre/\`.
 5. Si es un nodo: **Mi PC → Unir nodos al cluster**. Si es independiente: router, DNS y
    Defguard, como explica su \`INSTALACION-DATOS.md\`.
 
@@ -1105,7 +1113,7 @@ La VM de Defguard y el CT de nginx los crea la ISO: Terraform no los gestiona.
 \`\`\`bash
 cd iac/terraform/00-nombre
 cp ../ejemplo-vm.tf.example ejemplo-vm.tf     # una VM de prueba
-export PROXMOX_VE_API_TOKEN="\$(cat ../../../secrets/data/00-nombre/proxmox_token)"
+export PROXMOX_VE_API_TOKEN="\$(cat ../../../infra/secrets/data/00-nombre/proxmox_token)"
 ssh-add                                       # tu clave SSH, la usa el provider
 terraform init && terraform plan
 \`\`\`
@@ -1120,7 +1128,7 @@ La variable dura lo que dure la terminal.
 \`\`\`bash
 cd iac/ansible
 ansible-playbook playbooks/actualizar.yml      # actualiza todos los hosts
-ansible-playbook playbooks/update-certs.yml    # nginx con los certificados de secrets/certs/
+ansible-playbook playbooks/update-certs.yml    # nginx con los certificados de infra/secrets/certs/
 \`\`\`
 
 ## Servidores
@@ -1134,9 +1142,10 @@ EOF
 write_shared() {
   local f
   while IFS= read -r f; do
-    render_once "$f" "$HL_DIR/iac/ansible/${f#"$TPL_DIR/ansible/"}"
+    render_once "$f" "$IAC_DIR/ansible/${f#"$TPL_DIR/ansible/"}"
   done < <(find "$TPL_DIR/ansible" -type f | sort)
   render "$TPL_DIR/.gitignore" "$HL_DIR/.gitignore"
+  render_once "$TPL_DIR/iac.gitignore" "$IAC_DIR/.gitignore"
   mkdir -p "$PRIV/certs" "$PRIV/isos" "$PRIV/data"
   chmod 700 "$PRIV" "$PRIV/data" 2>/dev/null
   write_inventory
@@ -1485,11 +1494,11 @@ iso_certs() {
     [ -f "$PRIV/certs/$SRV_ID/fullchain.pem" ] && CERT_DIR="$PRIV/certs/$SRV_ID"
     if [ -f "$CERT_DIR/fullchain.pem" ] && [ -f "$CERT_DIR/privkey.pem" ]; then
       if grep -q "BEGIN CERTIFICATE" "$CERT_DIR/fullchain.pem" && grep -q "PRIVATE KEY" "$CERT_DIR/privkey.pem"; then
-        printf '  %s Certificados en %s\n' "$OK" "${CERT_DIR#"$HL_DIR"/}"; CERTS=1; return 0
+        printf '  %s Certificados en infra/%s\n' "$OK" "${CERT_DIR#"$HL_DIR"/}"; CERTS=1; return 0
       fi
-      printf '  %s Los archivos de %s no parecen certificados PEM\n' "$KO" "${CERT_DIR#"$HL_DIR"/}"
+      printf '  %s Los archivos de infra/%s no parecen certificados PEM\n' "$KO" "${CERT_DIR#"$HL_DIR"/}"
     else
-      printf '  %s No hay certificados en secrets/certs/ (ni en secrets/certs/%s/)\n' "$WARN" "$SRV_ID"
+      printf '  %s No hay certificados en infra/secrets/certs/ (ni en infra/secrets/certs/%s/)\n' "$WARN" "$SRV_ID"
     fi
     menu "¿Qué hago?" "Ya los copié|volver a comprobar" \
       "Seguir sin certificados|nginx con uno autofirmado temporal" "Volver|al menú"
@@ -1574,10 +1583,10 @@ make_isos() {
   # Contraseña de root
   echo
   if [ "$n" = 1 ]; then
-    menu "Contraseña de root de Proxmox" "Generarla|aleatoria; la guardo en secrets/data/NN-nombre/ROOT-PASSWORD.txt" \
+    menu "Contraseña de root de Proxmox" "Generarla|aleatoria; la guardo en infra/secrets/data/NN-nombre/" \
       "Escribirla yo|no se guarda en ningún sitio"
   else
-    menu "Contraseña de root de Proxmox" "Generar una para cada uno|aleatorias; en secrets/data/NN-nombre/ROOT-PASSWORD.txt" \
+    menu "Contraseña de root de Proxmox" "Generar una para cada uno|aleatorias; en infra/secrets/data/NN-nombre/" \
       "Escribirla yo|la misma para todos; no se guarda"
   fi
   pwmode="$MENU_RESULT"; ROOTPW=""
@@ -1627,7 +1636,7 @@ make_isos() {
 $done_list
 EOF
     echo
-    [ "$pwmode" = 0 ] && printf '  %s Contraseña de root en secrets/data/NN-nombre/ROOT-PASSWORD.txt\n' "$WARN"
+    [ "$pwmode" = 0 ] && printf '  %s Contraseña de root en infra/secrets/data/NN-nombre/ROOT-PASSWORD.txt\n' "$WARN"
     [ "$anycert" = 1 ] && printf '  %s Las ISOs con certificados llevan tu clave privada: guarda el USB como una contraseña\n' "$WARN"
     printf '\n  %sSiguientes pasos%s\n' "$B" "$N"
     printf '  1. Graba cada ISO en un USB con balenaEtcher\n'

@@ -1,0 +1,14 @@
+# Para usar iac/ como tu propio repositorio git
+# Terraform: el state y las variables pueden tener secretos
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+# ...salvo los valores que genera pve-bootstrap.sh (no son secretos)
+!pve-bootstrap.auto.tfvars
+
+# Por si acaso
+*.pem
+*.key
+.DS_Store

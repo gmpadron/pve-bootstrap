@@ -1,16 +1,6 @@
-# secrets/: certificados, ISOs, contraseñas y tokens. Nunca a git.
+# infra/ no debería ir a ningún git: secrets/ tiene certificados, ISOs y contraseñas.
+# Por si acaso:
 secrets/
-
-# Terraform: el state puede tener secretos
-.terraform/
-.terraform.lock.hcl
-*.tfstate
-*.tfstate.*
-*.tfvars
-# ...salvo los valores que genera pve-bootstrap.sh (no son secretos)
-!pve-bootstrap.auto.tfvars
-
-# Por si acaso
 *.iso
 *.pem
 *.key
