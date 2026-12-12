@@ -1,0 +1,3 @@
+# direnv (https://direnv.net) lee este archivo al entrar en la carpeta.
+# Es tuyo: añade aquí lo que quieras. El token lo carga pve-bootstrap.envrc.
+source_env_if_exists pve-bootstrap.envrc

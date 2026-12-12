@@ -594,12 +594,13 @@ set_defaults() {
   DOMAIN=""; ENROLL_SUB="enroll"; PANEL_SUB="defguard"; VPN_SUB="vpn"
   VPN_CIDR="10.10.0.0/24"; WG_PORT="51820"
   ADMIN_USER="admin"; ADMIN_EMAIL=""; SSH_PUB_PATH=""; SSH_PUB_KEY="PENDIENTE"
+  TERRAFORM_TOKEN_CMD=""
 }
 set_defaults
 
 ENV_VARS="TIPO CLUSTER PVE_IP PREFIX GATEWAY DNS NODE_NAME DISK EXTRA_DISKS MAC KEYBOARD COUNTRY TIMEZONE NGINX_IP DEFGUARD_IP
 NGINX_VMID DEFGUARD_VMID DATASTORE BRIDGE DOMAIN ENROLL_SUB PANEL_SUB VPN_SUB VPN_CIDR WG_PORT
-ADMIN_USER ADMIN_EMAIL SSH_PUB_KEY SSH_PUB_PATH"
+ADMIN_USER ADMIN_EMAIL SSH_PUB_KEY SSH_PUB_PATH TERRAFORM_TOKEN_CMD"
 
 # Zona horaria del sistema como valor por defecto
 detect_tz() {
@@ -843,6 +844,16 @@ ADMIN_EMAIL='$ADMIN_EMAIL'
 SSH_PUB_KEY='$SSH_PUB_KEY'
 SSH_PUB_PATH='$SSH_PUB_PATH'
 EOF
+  if [ "$TIPO" != nodo ]; then
+  cat <<EOF
+
+# --- Terraform -----------------------------------------------------------------
+# Comando que devuelve el token (vacío = se usa el archivo de Mi PC → Traer datos).
+# Por ejemplo, la herramienta de terminal de tu gestor de contraseñas. Si necesitas
+# comillas dentro, usa comillas dobles.
+TERRAFORM_TOKEN_CMD='$TERRAFORM_TOKEN_CMD'
+EOF
+  fi
   } > "$f"
 }
 
@@ -1003,11 +1014,13 @@ summary() {
 PH_VARS="PVE_IP PREFIX GATEWAY DNS LAN_CIDR NODE_NAME DOMAIN DISK DISK_ANSWER DISK_TXT EXTRA_DISKS MAC MAC_FILTER KEYBOARD COUNTRY TIMEZONE
 NGINX_IP DEFGUARD_IP NGINX_VMID DEFGUARD_VMID DATASTORE BRIDGE ENROLL_DOMAIN PANEL_DOMAIN VPN_DOMAIN
 VPN_CIDR WG_PORT ADMIN_USER ADMIN_EMAIL SSH_PUB_PATH SSH_PUB_KEY GEN_DATE
-TIPO CLUSTER SRV_ID PRINCIPAL_ID TIPO_TXT CLUSTER_NODES"
+TIPO CLUSTER SRV_ID PRINCIPAL_ID TIPO_TXT CLUSTER_NODES TOKEN_LINE"
 
 # render PLANTILLA DESTINO: copia cambiando cada @@VAR@@ por su valor
 render() {
   local src="$1" dst="$2" content v
+  # bash 5.2+: que un & en un valor no se cambie por el texto buscado
+  shopt -u patsub_replacement 2>/dev/null
   content=$(cat "$src"; printf x); content="${content%x}"
   for v in $PH_VARS; do content="${content//@@$v@@/${!v}}"; done
   mkdir -p "$(dirname "$dst")"
@@ -1016,8 +1029,32 @@ render() {
 # Igual, pero solo si no existe: en iac/ lo que crea el script pasa a ser tuyo
 render_once() { [ -e "$2" ] || render "$1" "$2"; }
 
+# Líneas de pve-bootstrap.envrc que exportan el token: con TERRAFORM_TOKEN_CMD, o del
+# archivo que deja Mi PC → Traer datos
+token_line() {
+  if [ -n "$TERRAFORM_TOKEN_CMD" ]; then
+    TOKEN_LINE="# Token desde TERRAFORM_TOKEN_CMD (de tu .env)
+if PROXMOX_VE_API_TOKEN=\"\$($TERRAFORM_TOKEN_CMD)\" && [ -n \"\$PROXMOX_VE_API_TOKEN\" ]; then
+  export PROXMOX_VE_API_TOKEN
+else
+  unset PROXMOX_VE_API_TOKEN
+  echo \"pve-bootstrap: no pude leer el token con TERRAFORM_TOKEN_CMD\" >&2
+fi"
+  else
+    TOKEN_LINE="# Token desde el archivo de Mi PC → Traer datos (pon TERRAFORM_TOKEN_CMD en tu .env
+# para leerlo de tu gestor de contraseñas)
+t=../../../infra/secrets/data/$SRV_ID/proxmox_token
+if [ -f \"\$t\" ]; then
+  export PROXMOX_VE_API_TOKEN=\"\$(cat \"\$t\")\"
+else
+  echo \"pve-bootstrap: no hay token en \$t (Mi PC → Traer datos, o TERRAFORM_TOKEN_CMD)\" >&2
+fi
+unset t"
+  fi
+}
+
 # Terraform del servidor cargado (independiente); sus nodos se gestionan desde aquí.
-# versions.tf y variables.tf se crean una vez; pve-bootstrap.auto.tfvars se rehace siempre.
+# versions.tf, variables.tf y .envrc se crean una vez; pve-bootstrap.* se rehacen siempre.
 write_tf() {
   [ -d "$TPL_DIR/terraform" ] || die "No encuentro las plantillas en $TPL_DIR (clona el repo completo)."
   CLUSTER_NODES=$(cluster_members "$SRV_NUM" | awk '{printf "%s\"%s\"", (NR > 1 ? ", " : ""), $0}')
@@ -1025,6 +1062,9 @@ write_tf() {
   render_once "$TPL_DIR/terraform/versions.tf"  "$TF_DIR/versions.tf"
   render_once "$TPL_DIR/terraform/variables.tf" "$TF_DIR/variables.tf"
   render "$TPL_DIR/terraform/pve-bootstrap.auto.tfvars" "$TF_DIR/pve-bootstrap.auto.tfvars"
+  token_line
+  render "$TPL_DIR/terraform/pve-bootstrap.envrc" "$TF_DIR/pve-bootstrap.envrc"
+  render_once "$TPL_DIR/terraform/envrc" "$TF_DIR/.envrc"
   render_once "$TPL_DIR/terraform/ejemplo-vm.tf.example" "$IAC_DIR/terraform/ejemplo-vm.tf.example"
 }
 
@@ -1125,17 +1165,23 @@ Los nodos de un cluster se gestionan desde la carpeta de su principal, con \`nod
 La VM de Defguard y el CT de nginx los crea la ISO: Terraform no los gestiona.
 
 \`\`\`bash
-cd iac/terraform/01-nombre
+cd iac/terraform/01-nombre                    # con direnv, aquí se carga el token
 cp ../ejemplo-vm.tf.example ejemplo-vm.tf     # una VM de prueba
-export PROXMOX_VE_API_TOKEN="\$(cat ../../../infra/secrets/data/01-nombre/proxmox_token)"
-ssh-add                                       # tu clave SSH, la usa el provider
+ssh-add -l                                    # tu clave SSH, la usa el provider
 terraform init && terraform plan
 \`\`\`
 
-**El token** (\`terraform@pve!tf=...\`) no tiene que estar en el proyecto: puedes guardarlo
-en tu gestor de contraseñas y exportarlo con su herramienta de terminal, o pegarlo a mano
-sin que se vea: \`read -rs PROXMOX_VE_API_TOKEN && export PROXMOX_VE_API_TOKEN\`.
-La variable dura lo que dure la terminal.
+**El token** (\`terraform@pve!tf=...\`) no tiene que estar en el proyecto. Cada carpeta trae
+\`pve-bootstrap.envrc\`, que lo carga en \`PROXMOX_VE_API_TOKEN\`:
+
+- Con \`TERRAFORM_TOKEN_CMD\` en el \`.env\` del servidor, ejecuta ese comando (por ejemplo,
+  la herramienta de terminal de tu gestor de contraseñas, que te pedirá permiso).
+- Sin él, lo lee del archivo que deja **Mi PC → Traer datos**.
+
+Con [direnv](https://direnv.net) se carga solo al entrar en la carpeta y se borra al salir
+(la primera vez, \`direnv allow\`). Sin direnv: \`source pve-bootstrap.envrc\` (dura lo que
+dure la terminal). También puedes pegarlo a mano sin que se vea:
+\`read -rs PROXMOX_VE_API_TOKEN && export PROXMOX_VE_API_TOKEN\`.
 
 ## Ansible
 
