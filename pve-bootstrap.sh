@@ -1923,7 +1923,28 @@ fetch_one() {
       ssh-keygen -R "$PVE_IP" >/dev/null 2>&1; continue
     fi
     if printf '%s' "$err" | grep -qi "no such file"; then
-      every=30; msg="El servidor aún está con el primer arranque; espero a que termine..."
+      # ¿Sigue el primer arranque, o ya terminó y el archivo se borró (ya lo trajiste)?
+      local fb
+      fb=$(ssh -o ConnectTimeout=10 -o BatchMode=yes "root@$PVE_IP" \
+           'L=/var/log/pve-bootstrap.log; [ -f $L ] || { echo NOLOG; exit; }
+            if tail -n 1 $L | grep -q "^Terminado"; then echo FIN; else grep "^==> " $L | tail -n 1 | cut -c14-; fi' 2>/dev/null)
+      if [ "$fb" = FIN ]; then
+        printf '\r\033[2K  %s El primer arranque ya terminó, pero el servidor ya no tiene el archivo.\n' "$WARN"
+        if [ -f "$dest" ]; then
+          printf '    %sLo trajiste antes y se borró de allí. Tu copia sigue en %sinfra/%s%s\n' "$D" "$B" "$rel" "$N"
+          printf '    %s(Solo hay datos nuevos si reinstalas el servidor.)%s\n' "$D" "$N"
+        else
+          printf '    %sAlguien lo borró sin traerlo: esas contraseñas ya no se pueden recuperar.%s\n' "$D" "$N"
+          printf '    %sCámbialas en el servidor (passwd) o reinstálalo.%s\n' "$D" "$N"
+        fi
+        return 0
+      fi
+      every=30
+      case "$fb" in
+        NOLOG) msg="El primer arranque aún no ha empezado; espero..." ;;
+        "")    msg="El servidor aún está con el primer arranque; espero a que termine..." ;;
+        *)     msg="Primer arranque: $fb" ;;
+      esac
     elif printf '%s' "$err" | grep -Eqi "no route to host|network is unreachable|host is down|timed out|connection refused|connection reset|connection closed"; then
       every=5; msg="Esperando a que el servidor responda...$hint"
     else
@@ -1937,7 +1958,12 @@ fetch_one() {
       printf '    %sMira el progreso: ssh root@%s tail -f /var/log/pve-bootstrap.log%s\n' "$D" "$PVE_IP" "$N"
       return 0
     fi
-    printf '\r\033[2K  %s %s %s(%s min · Ctrl+C para cancelar)%s' "$WARN" "$msg" "$D" "$((waited / 60))" "$N"
+    # Una sola línea: si no cabe se recorta (si salta de línea, \r ya no la borra y se repite)
+    local tail_txt=" ($((waited / 60)) min · Ctrl+C para cancelar)" room
+    term_size; room=$((TERM_COLS - 5 - ${#tail_txt}))
+    [ "$room" -lt 10 ] && { tail_txt=""; room=$((TERM_COLS - 5)); }
+    [ "${#msg}" -gt "$room" ] && msg="${msg:0:$((room - 1))}…"
+    printf '\r\033[2K  %s %s%s%s%s' "$WARN" "$msg" "$D" "$tail_txt" "$N"
     sleep "$every"; waited=$((waited + every))
   done
   printf '\r\033[2K'

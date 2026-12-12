@@ -50,10 +50,15 @@ write_files:
             DEFGUARD_DB_USER: defguard
             DEFGUARD_DB_PASSWORD: ${DB_PASSWORD}
             DEFGUARD_DB_NAME: defguard
+            # Adopta Edge y Gateway solo, sin los pasos del asistente
+            DEFGUARD_ADOPT_EDGE: "edge:50051"
+            DEFGUARD_ADOPT_GATEWAY: "gateway:50066"
           ports:
             - "8000:8000"
           depends_on:
             - db
+            - edge
+            - gateway
         db:
           image: postgres:18-alpine
           restart: unless-stopped
@@ -66,6 +71,10 @@ write_files:
         edge:
           image: ghcr.io/defguard/defguard-proxy:latest
           restart: unless-stopped
+          environment:
+            # Plazo de adopción (min). Por defecto 10 y caduca antes de abrir el asistente.
+            # Seguro: el puerto gRPC 50051 no se publica fuera de la red de Docker.
+            DEFGUARD_ADOPTION_TIMEOUT: 1440
           volumes:
             - ./.volumes/certs/edge:/etc/defguard/certs
           ports:
@@ -78,6 +87,12 @@ write_files:
           environment:
             DEFGUARD_STATS_PERIOD: 10
             HEALTH_PORT: 55003
+            # Igual que el de Edge; el puerto 50066 tampoco se publica
+            DEFGUARD_ADOPTION_TIMEOUT: 1440
+            # Sin esto, la LAN recibe la IP de la VPN (10.10.0.x) y no sabe responder
+            DEFGUARD_MASQUERADE: "true"
+          sysctls:
+            net.ipv4.ip_forward: 1
           volumes:
             - ./.volumes/certs/gateway:/etc/defguard/certs
           ports:

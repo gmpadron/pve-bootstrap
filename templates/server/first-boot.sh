@@ -104,14 +104,37 @@ Token de Terraform: \`$TOKEN\`"
 | Panel de Defguard | https://$PANEL_DOMAIN (solo LAN/VPN) |
 | Enrollment | https://$ENROLL_DOMAIN |
 | VPN | $VPN_DOMAIN:$WG_PORT/udp — red $VPN_CIDR |"
+    local vnet="${VPN_CIDR%/*}"
+    local vpn_gw="${vnet%.*}.$(( ${vnet##*.} + 1 ))/${VPN_CIDR#*/}"
     falta="1. **Router:** TCP 80 y 443 → $NGINX_IP · UDP $WG_PORT → $DEFGUARD_IP
-2. **DNS:** \`$ENROLL_DOMAIN\` → tu IP pública · \`$VPN_DOMAIN\` → tu IP pública
-   (sin proxy de Cloudflare) · \`$PANEL_DOMAIN\` → $NGINX_IP (sin proxy)
-3. **Asistente de Defguard:** abre https://$PANEL_DOMAIN desde tu LAN.
-   Enrollment: https://$ENROLL_DOMAIN · Edge y Gateway: nombres de servicio
-   \`edge\` y \`gateway\` · VPN: red $VPN_CIDR, endpoint $VPN_DOMAIN, puerto $WG_PORT,
-   redes permitidas $LAN_CIDR
-4. **Reinicia el host** cuando puedas, para cargar el kernel actualizado."
+2. **DNS** (en Cloudflare):
+
+   | Nombre | Apunta a | Nube |
+   |---|---|---|
+   | \`$ENROLL_DOMAIN\` | tu IP pública | naranja (proxy) o gris |
+   | \`$VPN_DOMAIN\` | tu IP pública | **gris**: el proxy no deja pasar WireGuard (UDP) |
+   | \`$PANEL_DOMAIN\` | $NGINX_IP | gris (Cloudflare no hace proxy a IPs privadas) |
+
+   Si usas la nube naranja: SSL/TLS → **Full (strict)**.
+3. **Asistente de Defguard:** abre https://$PANEL_DOMAIN desde tu LAN y rellena:
+
+   | Pantalla | Valor |
+   |---|---|
+   | Certificate Authority | un nombre (p. ej. \"Defguard CA $SRV_ID\"), 10 años. Guarda el .pem que descarga en \`infra/privado/$SRV_ID/\` |
+   | Edge / Gateway | se adoptan solos (\`edge:50051\`, \`gateway:50066\`). Si te los pide: dirección \`edge\` puerto 50051 y \`gateway\` puerto 50066; **no** ejecutes el comando docker que enseña, ya están desplegados |
+   | Internal URL | https://$PANEL_DOMAIN · SSL: **Do not configure SSL** (lo pone nginx) |
+   | External URL | https://$ENROLL_DOMAIN · SSL: **Do not configure SSL** |
+   | Location: endpoint | \`$VPN_DOMAIN\` · puerto **$WG_PORT** (el formulario propone otro) |
+   | Location: red interna | \`$vpn_gw\` · DNS vacío · Allowed IPs \`$LAN_CIDR\` |
+   | Resto | lo que viene por defecto |
+
+   Si sale \"adoption expired\": \`ssh $ADMIN_USER@$DEFGUARD_IP 'cd /opt/defguard && sudo docker compose restart edge gateway'\` y pulsa Retry.
+4. **MFA:** tu perfil → **Details** → *Two-factor methods* → TOTP. Los códigos de recuperación
+   se usan **de uno en uno** (cada uno sirve una vez): guárdalos en tu gestor.
+   Después, si quieres MFA en la VPN: Locations → ⋯ → Edit → **Internal MFA**
+   (entonces hay que conectar con la app de Defguard, no con la de WireGuard).
+5. **Prueba la VPN** desde fuera (móvil con datos, sin WiFi): conecta y abre https://$PVE_IP:8006.
+6. **Reinicia el host** cuando puedas, para cargar el kernel actualizado."
   fi
   ( umask 077
   cat > "$DATOS" <<EOF
