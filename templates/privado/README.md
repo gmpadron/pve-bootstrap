@@ -16,7 +16,8 @@ privado/
     └── datos/
         ├── ROOT-PASSWORD.txt    ← si dejaste que el script la generara
         ├── INSTALACION-DATOS.md ← lo que generó el servidor (Mi PC → Traer datos)
-        └── proxmox_token        ← token de Terraform (solo servidores independientes)
+        └── proxmox_token        ← token de Terraform (solo independientes; opcional si
+                                   lo tienes en tu gestor de contraseñas)
 ```
 
 ## Certificados

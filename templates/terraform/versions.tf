@@ -15,6 +15,7 @@ provider "proxmox" {
 
   # El token NO va aquí. Antes de usar Terraform (desde esta carpeta):
   #   export PROXMOX_VE_API_TOKEN="$(cat ../../privado/@@SRV_ID@@/datos/proxmox_token)"
+  # o desde tu gestor de contraseñas (mira el README de esta carpeta)
 
   ssh {
     agent    = true

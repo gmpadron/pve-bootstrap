@@ -531,12 +531,12 @@ check_ssh_key() {
   fi
   local real; real=$(expand_path "$SSH_PUB_PATH")
   while [ ! -f "$real" ]; do
-    # 2. Agente SSH (1Password, llavero...)
+    # 2. Agente SSH (1Password, Bitwarden, llavero...)
     if agent_key; then
       printf '  %s Clave del agente SSH: %s%s…%s\n' "$OK" "$D" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-40)" "$N"; return
     fi
     printf '  %s No existe %s\n' "$WARN" "$SSH_PUB_PATH"
-    local opts=("Pegar la clave pública|ssh-ed25519 AAAA... (de 1Password, por ejemplo)")
+    local opts=("Pegar la clave pública|ssh-ed25519 AAAA... (de tu gestor de contraseñas, por ejemplo)")
     [ "$HAS_SSHKEYGEN" = 1 ] && opts+=("Crear clave ahora|ssh-keygen ed25519, te pedirá una frase de paso")
     opts+=("Usar otra ruta|ya tengo una clave en otro sitio" "Dejar PENDIENTE|la pongo después a mano")
     menu "¿Qué hago?" "${opts[@]}"
@@ -649,7 +649,7 @@ detect_tz() {
   [ -n "$t" ] && v_tz "$t" && TIMEZONE="$t"
 }
 
-# Primera clave del agente SSH (1Password, llavero de macOS...)
+# Primera clave del agente SSH (1Password, Bitwarden, llavero de macOS...)
 agent_key() {
   has ssh-add || return 1
   local k; k=$(ssh-add -L 2>/dev/null | head -n 1)
@@ -858,7 +858,7 @@ EOF
 # --- Usuario -----------------------------------------------------------------
 ADMIN_USER='$ADMIN_USER'
 ADMIN_EMAIL='$ADMIN_EMAIL'
-# Clave pública SSH. Si está vacía se lee de SSH_PUB_PATH o, si no existe, del agente SSH (1Password)
+# Clave pública SSH. Si está vacía se lee de SSH_PUB_PATH o, si no existe, del agente SSH (1Password, Bitwarden, llavero...)
 SSH_PUB_KEY='$SSH_PUB_KEY'
 SSH_PUB_PATH='$SSH_PUB_PATH'
 EOF
@@ -1934,8 +1934,8 @@ fetch_one() {
           printf '    %sLo trajiste antes y se borró de allí. Tu copia sigue en %sinfra/%s%s\n' "$D" "$B" "$rel" "$N"
           printf '    %s(Solo hay datos nuevos si reinstalas el servidor.)%s\n' "$D" "$N"
         else
-          printf '    %sAlguien lo borró sin traerlo: esas contraseñas ya no se pueden recuperar.%s\n' "$D" "$N"
-          printf '    %sCámbialas en el servidor (passwd) o reinstálalo.%s\n' "$D" "$N"
+          printf '    %sSi guardaste las contraseñas y el token en tu gestor de contraseñas, no hace falta nada.%s\n' "$D" "$N"
+          printf '    %sSi no: cambia las contraseñas en el servidor (passwd) y crea otro token, o reinstálalo.%s\n' "$D" "$N"
         fi
         return 0
       fi
@@ -2002,7 +2002,7 @@ fetch_one() {
 # --- Unir nodos al cluster -----------------------------------------------------------------
 # Se hace desde tu PC y no en el primer arranque: unir un nodo es difícil de deshacer.
 # El nodo se conecta al principal con tu clave SSH (reenvío del agente, ssh -A), así que
-# no hace falta ninguna contraseña. 1Password te pedirá aprobarlo.
+# no hace falta ninguna contraseña. Si tu agente pide confirmación (1Password, Bitwarden...), apruébalo.
 SSH_OPTS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o BatchMode=yes"
 
 do_cluster() {
@@ -2012,7 +2012,7 @@ do_cluster() {
   pick_servers "¿Qué nodo uno a su cluster?" cluster || return
   if ! ssh-add -l >/dev/null 2>&1; then
     printf '  %s Tu agente SSH no tiene claves (ssh-add -l). El nodo usa tu clave para entrar en el principal:\n' "$KO"
-    printf '    %scarga tu clave (ssh-add, o activa el agente de 1Password) y vuelve.%s\n' "$D" "$N"
+    printf '    %scarga tu clave (ssh-add, o activa el agente SSH de tu gestor de contraseñas) y vuelve.%s\n' "$D" "$N"
     pause; return
   fi
   local f list=""
@@ -2088,7 +2088,7 @@ join_one() {
   fi
 
   # 5. Unir: el nodo entra en el principal por SSH con tu clave (ssh -A)
-  printf '  %sUniendo %s (si usas 1Password, aprueba el uso de la clave)...%s\n' "$D" "$nnode" "$N"
+  printf '  %sUniendo %s (si tu agente SSH pide confirmación, apruébala)...%s\n' "$D" "$nnode" "$N"
   ssh -A $SSH_OPTS "root@$nip" "ssh $SSH_OPTS root@$pip true" >/dev/null 2>&1 \
     || { printf '  %s El nodo no puede entrar en el principal con tu clave (¿reenvío del agente bloqueado?)\n' "$KO"; return 1; }
   if ! out=$(ssh -A $SSH_OPTS "root@$nip" "pvecm add $pip --use_ssh 1" 2>&1); then
