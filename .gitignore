@@ -1,5 +1,5 @@
 # Tu configuración real (usa pve-bootstrap.env.example como plantilla):
-# pve-bootstrap.env es el servidor 00; pve-bootstrap-01.env el 01, y así
+# pve-bootstrap.env es el servidor 01; pve-bootstrap-02.env el 02, y así
 pve-bootstrap.env
 pve-bootstrap-*.env
 

@@ -69,14 +69,14 @@ bash pve-bootstrap.sh
 
 ## Varios servidores
 
-Cada servidor tiene su propio `.env`: `pve-bootstrap.env` es el **00**,
-`pve-bootstrap-01.env` el **01**, `pve-bootstrap-02.env` el **02**… Cada uno es de
+Cada servidor tiene su propio `.env`: `pve-bootstrap.env` es el **01**,
+`pve-bootstrap-02.env` el **02**, `pve-bootstrap-03.env` el **03**… Cada uno es de
 un tipo (`TIPO`):
 
 | Tipo | Qué lleva | Para qué |
 |---|---|---|
 | `independiente` | Proxmox + Defguard + nginx, con su propio token de Terraform | Un servidor (o un sitio) que funciona solo |
-| `nodo` | Solo Proxmox (usuario, SSH, plantillas, discos) | Unirse al cluster de otro servidor (`CLUSTER=00`) |
+| `nodo` | Solo Proxmox (usuario, SSH, plantillas, discos) | Unirse al cluster de otro servidor (`CLUSTER=01`) |
 
 Los `.env` se comprueban entre sí (nombres e IPs repetidos, que cada nodo esté en la
 red de su principal) antes de crear cualquier ISO. Puedes preparar todos y crear las
@@ -133,7 +133,7 @@ pve-bootstrap/             (la carpeta del proyecto)
 ├── iac/                   Infrastructure as Code: TU ENTORNO DE TRABAJO
 │   ├── terraform/
 │   │   ├── ejemplo-vm.tf.example
-│   │   └── 00-pve01/      un Terraform (y un state) por servidor independiente;
+│   │   └── 01-pve01/      un Terraform (y un state) por servidor independiente;
 │   │                      los nodos de un cluster van en el de su principal
 │   └── ansible/
 │       ├── playbooks/     actualizar.yml, update-certs.yml
@@ -141,12 +141,12 @@ pve-bootstrap/             (la carpeta del proyecto)
 └── infra/                 LO QUE GENERA EL SCRIPT
     ├── README.md          carpetas, pasos y ficha de cada servidor
     ├── bootstrap/         lo que va dentro de cada ISO (se rehace al guardar)
-    │   ├── 00-pve01/      answer.toml, first-boot.sh…
-    │   └── 01-pve02/
+    │   ├── 01-pve01/      answer.toml, first-boot.sh…
+    │   └── 02-pve02/
     └── secrets/
         ├── certs/         tus certificados (para todos; o certs/NN-nombre/ para uno)
-        ├── isos/          la ISO oficial y la de cada servidor (00-pve01.iso…)
-        └── data/00-pve01/ contraseñas y token que genera el servidor
+        ├── isos/          la ISO oficial y la de cada servidor (01-pve01.iso…)
+        └── data/01-pve01/ contraseñas y token que genera el servidor
 ```
 
 **Quién toca qué:** en `iac/` trabajas tú. Todo es tuyo menos lo que empieza por

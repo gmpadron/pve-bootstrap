@@ -2,7 +2,7 @@
 # =============================================================================
 #  pve-bootstrap.sh — Proxmox + Defguard instalados desde una sola ISO
 #
-#  Servidores   uno o varios: pve-bootstrap.env es el 00, pve-bootstrap-01.env el 01...
+#  Servidores   uno o varios: pve-bootstrap.env es el 01, pve-bootstrap-02.env el 02...
 #               cada uno es independiente (con su Defguard y nginx) o un nodo
 #               que se une al cluster de otro. Crea la ISO de cada uno.
 #  Mi PC        Terraform, Ansible y SSH · traer los datos de cada servidor
@@ -47,7 +47,7 @@ pve-bootstrap.sh — Proxmox + Defguard instalados desde una sola ISO
   --simple    menús con números en vez de flechas (útil en Windows)
   --no-color  sin colores (también con NO_COLOR=1)
 
-Varios servidores: pve-bootstrap.env es el 00, pve-bootstrap-01.env el 01...
+Varios servidores: pve-bootstrap.env es el 01 (pve01), pve-bootstrap-02.env el 02...
 Lo que se genera:
   ./iac/              Terraform y Ansible: donde trabajas (el script no pisa tus cambios)
   ./infra/bootstrap/  lo que va dentro de la ISO de cada servidor (se rehace al guardar)
@@ -64,7 +64,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TPL_DIR="$SCRIPT_DIR/templates"
 CFG_FILE="$(pwd)/pve-bootstrap.env"
 [ -n "$CONFIG_ARG" ] && case "$CONFIG_ARG" in /*) CFG_FILE="$CONFIG_ARG" ;; *) CFG_FILE="$(pwd)/$CONFIG_ARG" ;; esac
-# Carpeta donde están los .env: pve-bootstrap.env (servidor 00), pve-bootstrap-01.env (01)...
+# Carpeta donde están los .env: pve-bootstrap.env (servidor 01), pve-bootstrap-02.env (02)...
 CFG_DIR="$(dirname "$CFG_FILE")"
 HL_DIR="$(pwd)/infra"       # lo que genera el script: README.md, bootstrap/ y secrets/
 PRIV="$HL_DIR/secrets"      # certs/, isos/ y data/NN-nombre/
@@ -564,6 +564,7 @@ show_status() {
 $info
 EOF
   fi
+  warn_bad_envs
   local c=0; [ -f "$PRIV/certs/fullchain.pem" ] && [ -f "$PRIV/certs/privkey.pem" ] && c=1
   mark "Certificados en infra/secrets/certs" "$c" "opcional: sin ellos, autofirmado temporal"
   echo
@@ -629,24 +630,37 @@ load_ssh_key() {
 }
 
 # --- Varios servidores ---------------------------------------------------------------
-# pve-bootstrap.env es el servidor 00, pve-bootstrap-01.env el 01, y así hasta el 99.
-# Cada uno tiene su carpeta NN-nombre en infra/bootstrap, infra/iac/terraform (si es
+# pve-bootstrap.env es el servidor 01, pve-bootstrap-02.env el 02, y así hasta el 99:
+# el número coincide con el del nombre por defecto (pve01, pve02...). No hay 00, y un
+# pve-bootstrap-00.env o -01.env no se usa (el 01 es pve-bootstrap.env).
+# Cada uno tiene su carpeta NN-nombre en infra/bootstrap, iac/terraform (si es
 # independiente) e infra/secrets/data, y su ISO en infra/secrets/isos/NN-nombre.iso
 env_num() {
   local b="${1##*/}"
   case "$b" in
-    pve-bootstrap.env) echo 00 ;;
+    pve-bootstrap.env) echo 01 ;;
+    pve-bootstrap-0[01].env) ;;
     pve-bootstrap-[0-9][0-9].env) b="${b#pve-bootstrap-}"; echo "${b%.env}" ;;
   esac
 }
-env_file() { if [ "$1" = 00 ]; then echo "$CFG_DIR/pve-bootstrap.env"; else echo "$CFG_DIR/pve-bootstrap-$1.env"; fi; }
+env_file() { if [ "$1" = 01 ]; then echo "$CFG_DIR/pve-bootstrap.env"; else echo "$CFG_DIR/pve-bootstrap-$1.env"; fi; }
 env_files() {
   local f
   [ -f "$CFG_DIR/pve-bootstrap.env" ] && echo "$CFG_DIR/pve-bootstrap.env"
-  for f in "$CFG_DIR"/pve-bootstrap-[0-9][0-9].env; do [ -f "$f" ] && echo "$f"; done
+  for f in "$CFG_DIR"/pve-bootstrap-[0-9][0-9].env; do
+    [ -f "$f" ] && [ -n "$(env_num "$f")" ] && echo "$f"
+  done
+}
+# pve-bootstrap-00.env o -01.env no se usan: aviso para que no se pierdan en silencio
+warn_bad_envs() {
+  local f
+  for f in "$CFG_DIR"/pve-bootstrap-0[01].env; do
+    [ -f "$f" ] && printf '  %s %s no se usa: el servidor 01 es pve-bootstrap.env; los demás van del -02 al -99\n' "$WARN" "$(basename "$f")"
+  done
+  return 0
 }
 next_num() {
-  local i=0 n
+  local i=1 n
   while [ "$i" -le 99 ]; do
     n=$(printf '%02d' "$i"); [ -f "$(env_file "$n")" ] || { echo "$n"; return 0; }
     i=$((i + 1))
@@ -657,7 +671,7 @@ next_num() {
 # Rutas del servidor actual (CFG_FILE). load_env lo llama; vuelve a llamarlo si cambias NODE_NAME
 set_server() {
   local f="${1:-$CFG_FILE}"
-  SRV_NUM=$(env_num "$f"); [ -n "$SRV_NUM" ] || SRV_NUM="00"
+  SRV_NUM=$(env_num "$f"); [ -n "$SRV_NUM" ] || SRV_NUM="01"
   SRV_ID="$SRV_NUM-$NODE_NAME"
   SRV_DIR="$HL_DIR/bootstrap/$SRV_ID"      # lo que va en la ISO
   SRV_DATA="$PRIV/data/$SRV_ID"            # contraseñas, token, marcas
@@ -768,14 +782,14 @@ save_env() {
   cat <<EOF
 # =============================================================================
 #  $name — servidor $SRV_NUM de pve-bootstrap.sh
-#  pve-bootstrap.env es el 00, pve-bootstrap-01.env el 01, y así.
+#  pve-bootstrap.env es el 01, pve-bootstrap-02.env el 02, y así.
 #  Generado el $GEN_DATE. Sin secretos (las contraseñas se generan en el servidor).
 #  ⚠️  Tiene datos de tu red: no lo subas a un repo público.
 # =============================================================================
 
 # --- Tipo --------------------------------------------------------------------
 TIPO='$TIPO'              # independiente = con su Defguard y nginx · nodo = solo Proxmox, se une a un cluster
-CLUSTER='$CLUSTER'        # solo nodos: número del servidor al que se une (00 = pve-bootstrap.env)
+CLUSTER='$CLUSTER'        # solo nodos: número del servidor al que se une (01 = pve-bootstrap.env)
 
 # --- Red local ---------------------------------------------------------------
 PVE_IP='$PVE_IP'          # IP fija del host Proxmox (fuera del rango DHCP)
@@ -833,7 +847,7 @@ EOF
 }
 
 v_tipo() { VMSG="Escribe independiente o nodo"; case "$1" in independiente|nodo) return 0 ;; esac; return 1; }
-v_num2() { local re='^[0-9][0-9]$'; VMSG="Número de 2 cifras del servidor al que se une (00 = pve-bootstrap.env)"; [[ $1 =~ $re ]]; }
+v_num2() { local re='^[0-9][0-9]$'; VMSG="Número de 2 cifras del servidor al que se une (01 = pve-bootstrap.env)"; [[ $1 =~ $re ]]; }
 
 # Valida todo sin preguntar (modo --config). Devuelve 1 si hay errores.
 validate_all() {
@@ -1070,7 +1084,7 @@ write_readme() {
 
 Generado por \`pve-bootstrap.sh\` el $GEN_DATE. Se rehace cada vez que guardas un servidor:
 no lo edites. La configuración de cada servidor está en su \`.env\` (\`pve-bootstrap.env\` es
-el 00, \`pve-bootstrap-01.env\` el 01…). Las rutas de este README son desde la carpeta del
+el 01, \`pve-bootstrap-02.env\` el 02…). Las rutas de este README son desde la carpeta del
 proyecto.
 
 ## Carpetas
@@ -1111,9 +1125,9 @@ Los nodos de un cluster se gestionan desde la carpeta de su principal, con \`nod
 La VM de Defguard y el CT de nginx los crea la ISO: Terraform no los gestiona.
 
 \`\`\`bash
-cd iac/terraform/00-nombre
+cd iac/terraform/01-nombre
 cp ../ejemplo-vm.tf.example ejemplo-vm.tf     # una VM de prueba
-export PROXMOX_VE_API_TOKEN="\$(cat ../../../infra/secrets/data/00-nombre/proxmox_token)"
+export PROXMOX_VE_API_TOKEN="\$(cat ../../../infra/secrets/data/01-nombre/proxmox_token)"
 ssh-add                                       # tu clave SSH, la usa el provider
 terraform init && terraform plan
 \`\`\`
@@ -1231,7 +1245,7 @@ save_server() {
 # Añadir servidor: tipo, modo, preguntas, siguiente .env libre y su ISO
 do_add() {
   local num info m="${1:-}" n t node id
-  num=$(next_num) || { CUR_SECTION=""; header; printf '  %s Ya hay 100 servidores (00-99)\n' "$KO"; pause; return; }
+  num=$(next_num) || { CUR_SECTION=""; header; printf '  %s Ya hay 99 servidores (01-99)\n' "$KO"; pause; return; }
   info=$(all_info)
   local tipo="independiente" cl=""
   if [ -n "$info" ]; then
@@ -1257,7 +1271,7 @@ EOF
   # Valores de partida: los del principal (nodo) o del primer servidor, con nombre e IPs nuevos
   if [ -n "$info" ]; then
     if [ "$tipo" = nodo ]; then load_env "$(env_file "$cl")"; else load_env "$(env_files | head -1)"; fi
-    NODE_NAME=$(printf 'pve%02d' $((10#$num + 1)))
+    NODE_NAME="pve$num"
     PVE_IP=$(free_ip "$PVE_IP")
     if [ "$tipo" = independiente ]; then
       NGINX_IP=$(free_ip "$PVE_IP" "$PVE_IP")
@@ -1296,6 +1310,7 @@ do_edit() {
 # Devuelve 1 si hay errores (entonces no escribe nada).
 generate_from_files() {
   local f bad=0
+  warn_bad_envs
   for f in "$@"; do
     load_env "$f"
     printf '  %s%s%s  %s(%s)%s\n' "$B" "$SRV_ID" "$N" "$D" "$(basename "$f")" "$N"
@@ -1702,7 +1717,7 @@ install_ansible() {
   esac
 }
 
-# Bloque de ~/.ssh/config con todos los servidores. El 00 conserva los nombres cortos
+# Bloque de ~/.ssh/config con todos los servidores. El 01 conserva los nombres cortos
 # de siempre (ssh pve, ssh nginx, ssh defguard)
 ssh_block() {
   local key="${SSH_PUB_PATH%.pub}" idl="" num tipo cl node ip pfx ngx dg id adm a
@@ -1710,12 +1725,12 @@ ssh_block() {
   printf '%s\n' "# >>> pve-bootstrap >>>"
   all_info | while IFS='|' read -r num tipo cl node ip pfx ngx dg id adm; do
     [ -n "$num" ] || continue
-    a=""; [ "$num" = 00 ] && a=" pve"
+    a=""; [ "$num" = 01 ] && a=" pve"
     printf 'Host %s%s\n  HostName %s\n  User root\n' "$node" "$a" "$ip"; [ -n "$idl" ] && printf '%s\n' "$idl"
     [ "$tipo" = nodo ] && continue
-    a=""; [ "$num" = 00 ] && a=" nginx"
+    a=""; [ "$num" = 01 ] && a=" nginx"
     printf 'Host nginx-%s%s\n  HostName %s\n  User root\n' "$node" "$a" "$ngx"; [ -n "$idl" ] && printf '%s\n' "$idl"
-    a=""; [ "$num" = 00 ] && a=" defguard"
+    a=""; [ "$num" = 01 ] && a=" defguard"
     printf 'Host defguard-%s%s\n  HostName %s\n  User %s\n' "$node" "$a" "$dg" "$adm"; [ -n "$idl" ] && printf '%s\n' "$idl"
   done
   printf '%s\n' "# <<< pve-bootstrap <<<"
@@ -2056,7 +2071,7 @@ main() {
   detect_os
   check_tools
   if [ -n "$CONFIG_ARG" ] && [ -z "$(env_num "$CFG_FILE")" ]; then
-    die "El archivo tiene que llamarse pve-bootstrap.env (servidor 00) o pve-bootstrap-01.env, -02.env..."
+    die "El archivo tiene que llamarse pve-bootstrap.env (servidor 01) o pve-bootstrap-02.env, -03.env..."
   fi
   # --solo-config: valida y genera infra/ (todos los .env, o el de --config), sin ISO
   if [ "$SOLO_CONFIG" = 1 ]; then
