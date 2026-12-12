@@ -1,7 +1,7 @@
 # VM de ejemplo. Cópialo a la carpeta de un servidor como ejemplo-vm.tf para usarlo:
 #   cp ../ejemplo-vm.tf.example ejemplo-vm.tf
 
-resource "proxmox_virtual_environment_download_file" "debian13" {
+resource "proxmox_download_file" "debian13" {
   content_type = "import"
   datastore_id = "local"
   node_name    = var.node_name
@@ -24,7 +24,7 @@ resource "proxmox_virtual_environment_vm" "prueba" {
 
   disk {
     datastore_id = var.datastore
-    import_from  = proxmox_virtual_environment_download_file.debian13.id
+    import_from  = proxmox_download_file.debian13.id
     interface    = "scsi0"
     size         = 10
   }

@@ -120,13 +120,18 @@ Token de Terraform: \`$TOKEN\`"
 
    | Pantalla | Valor |
    |---|---|
-   | Certificate Authority | un nombre (p. ej. \"Defguard CA $SRV_ID\"), 10 años. Guarda el .pem que descarga en \`infra/secrets/data/$SRV_ID/\` |
+   | Certificate Authority | un nombre (p. ej. \"Defguard CA $SRV_ID\"), 10 años. Descarga un .pem: guárdalo como copia en \`infra/secrets/data/$SRV_ID/defguard-ca.pem\` (ver abajo) |
    | Edge / Gateway | se adoptan solos (\`edge:50051\`, \`gateway:50066\`). Si te los pide: dirección \`edge\` puerto 50051 y \`gateway\` puerto 50066; **no** ejecutes el comando docker que enseña, ya están desplegados |
    | Internal URL | https://$PANEL_DOMAIN · SSL: **Do not configure SSL** (lo pone nginx) |
    | External URL | https://$ENROLL_DOMAIN · SSL: **Do not configure SSL** |
    | Location: endpoint | \`$VPN_DOMAIN\` · puerto **$WG_PORT** (el formulario propone otro) |
    | Location: red interna | \`$vpn_gw\` · DNS vacío · Allowed IPs \`$LAN_CIDR\` |
    | Resto | lo que viene por defecto |
+
+   **El .pem de la CA** es el certificado público de la autoridad interna de Defguard: lo usa
+   para cifrar la conexión entre Core, Edge y Gateway. Como el HTTPS lo pone nginx con tus
+   certificados, tus equipos y los clientes VPN **no** tienen que instalarlo. Guárdalo solo
+   como copia de seguridad en \`infra/secrets/\`, que no va a git.
 
    Si sale \"adoption expired\": \`ssh $ADMIN_USER@$DEFGUARD_IP 'cd /opt/defguard && sudo docker compose restart edge gateway'\` y pulsa Retry.
 4. **MFA:** tu perfil → **Details** → *Two-factor methods* → TOTP. Los códigos de recuperación
