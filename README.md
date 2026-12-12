@@ -186,6 +186,22 @@ repositorio git: trae su `.gitignore` para el state de Terraform.
 Los issues y pull requests son bienvenidos. Las plantillas de todo lo que se
 genera están en `templates/`, así que se pueden adaptar sin tocar el script.
 
+| Carpeta | Qué hay |
+|---|---|
+| `pve-bootstrap.sh` | El script: opciones, menús y el flujo de cada opción |
+| `lib/` | Partes del script por tema, y `iso-build.sh`, que crea la ISO |
+| `templates/` | Plantillas de todo lo que se genera |
+| `tests/smoke.sh` | Prueba rápida, sin servidor ni Docker: genera, valida y crea una ISO |
+
+Antes de enviar un cambio:
+
+```bash
+shellcheck -S error pve-bootstrap.sh lib/*.sh templates/bootstrap/*.sh tests/*.sh
+bash tests/smoke.sh
+```
+
+GitHub Actions ejecuta lo mismo en cada push y pull request.
+
 ## Licencia
 
 [MIT](LICENSE)

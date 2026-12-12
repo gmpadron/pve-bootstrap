@@ -66,9 +66,9 @@ CFG_FILE="$(pwd)/pve-bootstrap.env"
 [ -n "$CONFIG_ARG" ] && case "$CONFIG_ARG" in /*) CFG_FILE="$CONFIG_ARG" ;; *) CFG_FILE="$(pwd)/$CONFIG_ARG" ;; esac
 # Carpeta donde están los .env: pve-bootstrap.env (servidor 01), pve-bootstrap-02.env (02)...
 CFG_DIR="$(dirname "$CFG_FILE")"
-HL_DIR="$(pwd)/infra"       # lo que genera el script: README.md, bootstrap/ y secrets/
-PRIV="$HL_DIR/secrets"      # certs/, isos/ y data/NN-nombre/
-IAC_DIR="$(pwd)/iac"        # tu entorno de trabajo: terraform/ y ansible/
+INFRA_DIR="$(pwd)/infra"           # lo que genera el script: README.md, bootstrap/ y secrets/
+SECRETS_DIR="$INFRA_DIR/secrets"   # certs/, isos/ y data/NN-nombre/
+IAC_DIR="$(pwd)/iac"               # tu entorno de trabajo: terraform/ y ansible/
 
 # --- Paleta ------------------------------------------------------------------
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -325,6 +325,8 @@ norm_disk() {
 v_disk_sel() { local d; d=$(norm_disk "$1"); [ "$d" = max ] || [ "$d" = min ] && return 0; v_disk "$d" || { VMSG="Escribe un disco (sda, nvme0n1) o max / min"; return 1; }; }
 v_extra()  { VMSG="Escribe all (todos los demás discos) o déjalo vacío"; case "$1" in ''|all|ALL|no) return 0 ;; esac; return 1; }
 v_path()   { VMSG="Escribe una ruta"; [ -n "$1" ]; }
+v_tipo() { VMSG="Escribe independiente o nodo"; case "$1" in independiente|nodo) return 0 ;; esac; return 1; }
+v_num2() { local re='^[0-9][0-9]$'; VMSG="Número de 2 cifras del servidor al que se une (01 = pve-bootstrap.env)"; [[ $1 =~ $re ]]; }
 
 # Rellena con espacios contando caracteres (no bytes), para que ñ y tildes no descuadren
 # (cuenta caracteres sin depender del locale: descarta los bytes de continuación UTF-8)
@@ -409,6 +411,9 @@ set_sections() {
   else SEC_LIST="1 2 3 4 5 6"; CONFIG_SECTIONS="red servidor servicios dominios vpn usuario"; fi
 }
 secn() { echo "$SEC_POS/$(echo $SEC_LIST | wc -w | tr -d ' ')"; }
+run_section() { case "$1" in
+  1) sec_red ;; 2) sec_servidor ;; 3) sec_servicios ;; 4) sec_dominios ;; 5) sec_vpn ;; 6) sec_usuario ;;
+esac; }
 sec_red() {
   CUR_SECTION="red"; header
   printf '  %sRed local del servidor%s  %s%s%s\n\n' "$B" "$N" "$D" "$(secn)" "$N"
@@ -529,7 +534,7 @@ check_ssh_key() {
 }
 
 
-# --- Herramientas (versión 2) ----------------------------------------------------
+# --- Estado y utilidades del menú --------------------------------------------------
 has() { command -v "$1" >/dev/null 2>&1; }
 
 check_tools() {
@@ -551,9 +556,9 @@ show_status() {
   else
     while IFS='|' read -r num tipo cl node ip pfx ngx dg id adm; do
       [ -n "$num" ] || continue
-      sp="$PRIV/data/$id"; all=1
+      sp="$SECRETS_DIR/data/$id"; all=1
       t="indep."; [ "$tipo" = nodo ] && t="nodo de $cl"
-      if [ -f "$PRIV/isos/$id.iso" ]; then st="ISO $OK"; else st="ISO ${D}–${N}"; all=0; fi
+      if [ -f "$SECRETS_DIR/isos/$id.iso" ]; then st="ISO $OK"; else st="ISO ${D}–${N}"; all=0; fi
       if [ -f "$sp/INSTALACION-DATOS.md" ]; then st="$st · datos $OK"; else st="$st · datos ${D}–${N}"; all=0; fi
       if [ "$tipo" = nodo ]; then
         if [ -f "$sp/EN-CLUSTER" ]; then st="$st · cluster $OK"; else st="$st · cluster ${D}–${N}"; all=0; fi
@@ -565,7 +570,7 @@ $info
 EOF
   fi
   warn_bad_envs
-  local c=0; [ -f "$PRIV/certs/fullchain.pem" ] && [ -f "$PRIV/certs/privkey.pem" ] && c=1
+  local c=0; [ -f "$SECRETS_DIR/certs/fullchain.pem" ] && [ -f "$SECRETS_DIR/certs/privkey.pem" ] && c=1
   mark "Certificados en infra/secrets/certs" "$c" "opcional: sin ellos, autofirmado temporal"
   echo
 }
@@ -674,21 +679,21 @@ set_server() {
   local f="${1:-$CFG_FILE}"
   SRV_NUM=$(env_num "$f"); [ -n "$SRV_NUM" ] || SRV_NUM="01"
   SRV_ID="$SRV_NUM-$NODE_NAME"
-  SRV_DIR="$HL_DIR/bootstrap/$SRV_ID"      # lo que va en la ISO
-  SRV_DATA="$PRIV/data/$SRV_ID"            # contraseñas, token, marcas
-  SRV_ISO="$PRIV/isos/$SRV_ID.iso"
+  SRV_DIR="$INFRA_DIR/bootstrap/$SRV_ID"      # lo que va en la ISO
+  SRV_DATA="$SECRETS_DIR/data/$SRV_ID"            # contraseñas, token, marcas
+  SRV_ISO="$SECRETS_DIR/isos/$SRV_ID.iso"
   TF_DIR="$IAC_DIR/terraform/$SRV_ID"
 }
 
 # Si cambiaste el nombre del nodo, sus carpetas (NN-nombre) se renombran en vez de duplicarse
 fix_srv_dirs() {
   local base d
-  for base in "$HL_DIR/bootstrap" "$IAC_DIR/terraform" "$PRIV/data" "$PRIV/certs"; do
+  for base in "$INFRA_DIR/bootstrap" "$IAC_DIR/terraform" "$SECRETS_DIR/data" "$SECRETS_DIR/certs"; do
     for d in "$base/$SRV_NUM"-*; do
       [ -d "$d" ] && [ "$d" != "$base/$SRV_ID" ] && [ ! -e "$base/$SRV_ID" ] && mv "$d" "$base/$SRV_ID"
     done
   done
-  for d in "$PRIV/isos/$SRV_NUM"-*.iso; do
+  for d in "$SECRETS_DIR/isos/$SRV_NUM"-*.iso; do
     [ -f "$d" ] && [ "$d" != "$SRV_ISO" ] && [ ! -e "$SRV_ISO" ] && mv "$d" "$SRV_ISO"
   done
 }
@@ -857,8 +862,6 @@ EOF
   } > "$f"
 }
 
-v_tipo() { VMSG="Escribe independiente o nodo"; case "$1" in independiente|nodo) return 0 ;; esac; return 1; }
-v_num2() { local re='^[0-9][0-9]$'; VMSG="Número de 2 cifras del servidor al que se une (01 = pve-bootstrap.env)"; [[ $1 =~ $re ]]; }
 
 # Valida todo sin preguntar (modo --config). Devuelve 1 si hay errores.
 validate_all() {
@@ -925,10 +928,6 @@ validate_all() {
   [ "$ISSUES" = 1 ] && ERRS=1
   [ "$ERRS" = 0 ]
 }
-
-run_section() { case "$1" in
-  1) sec_red ;; 2) sec_servidor ;; 3) sec_servicios ;; 4) sec_dominios ;; 5) sec_vpn ;; 6) sec_usuario ;;
-esac; }
 
 cross_check() {
   ISSUES=0
@@ -1195,7 +1194,7 @@ ansible-playbook playbooks/update-certs.yml    # nginx con los certificados de i
 
 EOF
     env_files | while IFS= read -r f; do ( load_env "$f" nokey; validate_all >/dev/null 2>&1; derive; readme_server ); done
-  } > "$HL_DIR/README.md"
+  } > "$INFRA_DIR/README.md"
 }
 
 # Lo común a todos: ansible, .gitignore, carpetas de secrets, inventario y README
@@ -1204,10 +1203,10 @@ write_shared() {
   while IFS= read -r f; do
     render_once "$f" "$IAC_DIR/ansible/${f#"$TPL_DIR/ansible/"}"
   done < <(find "$TPL_DIR/ansible" -type f | sort)
-  render "$TPL_DIR/.gitignore" "$HL_DIR/.gitignore"
+  render "$TPL_DIR/.gitignore" "$INFRA_DIR/.gitignore"
   render_once "$TPL_DIR/iac.gitignore" "$IAC_DIR/.gitignore"
-  mkdir -p "$PRIV/certs" "$PRIV/isos" "$PRIV/data"
-  chmod 700 "$PRIV" "$PRIV/data" 2>/dev/null
+  mkdir -p "$SECRETS_DIR/certs" "$SECRETS_DIR/isos" "$SECRETS_DIR/data"
+  chmod 700 "$SECRETS_DIR" "$SECRETS_DIR/data" 2>/dev/null
   write_inventory
   write_readme
 }
@@ -1216,8 +1215,8 @@ write_shared() {
 generate_server() {
   derive
   fix_srv_dirs
-  mkdir -p "$SRV_DIR" "$SRV_DATA" "$PRIV/data"
-  chmod 700 "$PRIV" "$PRIV/data" "$SRV_DATA" 2>/dev/null
+  mkdir -p "$SRV_DIR" "$SRV_DATA" "$SECRETS_DIR/data"
+  chmod 700 "$SECRETS_DIR" "$SECRETS_DIR/data" "$SRV_DATA" 2>/dev/null
   # bootstrap/ es del script: se rehace entero (así no quedan archivos que ya no aplican)
   rm -f "$SRV_DIR"/*
   local f n
@@ -1411,73 +1410,10 @@ sha256_of() {
   else openssl dgst -sha256 "$1" 2>/dev/null | sed 's/.*= //'; fi
 }
 
-ISO_BUILD_SCRIPT='set -e
-export DEBIAN_FRONTEND=noninteractive
-cd "$WORK"
-if ! command -v proxmox-auto-install-assistant >/dev/null 2>&1; then
-  echo "Instalando proxmox-auto-install-assistant en el contenedor..."
-  apt-get update -qq
-  apt-get install -y -qq wget ca-certificates xorriso openssl >/dev/null
-  wget -qO /usr/share/keyrings/proxmox-archive-keyring.gpg https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
-  echo "deb [signed-by=/usr/share/keyrings/proxmox-archive-keyring.gpg] http://download.proxmox.com/debian/pve trixie pve-no-subscription" > /etc/apt/sources.list.d/pve.list
-  apt-get update -qq
-  apt-get install -y -qq proxmox-auto-install-assistant >/dev/null
-fi
-H=$(openssl passwd -6 -stdin < build/rootpw.txt)
-rm -f build/rootpw.txt
-case "$H" in "\$6\$"*) ;; *) echo "No se pudo calcular el hash de root"; exit 1 ;; esac
-sed -i "s|@@ROOT_HASH@@|$H|" build/answer.toml
-proxmox-auto-install-assistant validate-answer build/answer.toml
-proxmox-auto-install-assistant prepare-iso "$SRC_ISO" --fetch-from iso --answer-file build/answer.toml --on-first-boot build/first-boot.sh
-if [ -n "${DISK_MODE:-}" ]; then
-  echo "Metiendo elegir-disco.sh en el instalador ($DISK_MODE)..."
-  command -v unsquashfs >/dev/null 2>&1 || apt-get install -y -qq squashfs-tools >/dev/null
-  # El instalador trae archivos especiales (dispositivos de overlayfs y xattrs trusted.*) que
-  # no se pueden crear en disco sin permisos extra. Con "unsquashfs -pf" (squashfs-tools 4.6+)
-  # se describe como texto y mksquashfs lo reconstruye: no hace falta extraerlo ni privilegios.
-  SQV=$(unsquashfs -version 2>&1 | awk "NR==1 {print \$3}")
-  case "$SQV" in
-    4.[6-9]*|4.[1-9][0-9]*|[5-9].*) ;;
-    *) echo "ERROR: hace falta squashfs-tools 4.6 o superior (hay ${SQV:-?}). Pon el disco (sda, nvme0n1...) en DISK y la MAC de la tarjeta en MAC."; exit 1 ;;
-  esac
-  OUT=$(ls -t ./*-auto-from-iso.iso | head -1)
-  T=$(mktemp -d)
-  xorriso -osirrox on -indev "$OUT" -extract /pve-installer.squashfs "$T/inst.sqfs" >/dev/null 2>&1 \
-    || { echo "ERROR: esta ISO no tiene /pve-installer.squashfs (¿versión nueva de Proxmox?). Pon el disco (sda, nvme0n1...) en DISK y la MAC de la tarjeta en MAC."; exit 1; }
-  # Mismos parámetros que el original (compresión, nivel y tamaño de bloque)
-  unsquashfs -s "$T/inst.sqfs" > "$T/info"
-  COMP=$(awk "/^Compression/ {print \$2; exit}" "$T/info")
-  SQOPTS="-comp ${COMP:-zstd}"
-  BS=$(awk "/^Block size/ {print \$3; exit}" "$T/info"); [ -n "$BS" ] && SQOPTS="$SQOPTS -b $BS"
-  LVL=$(awk "/compression-level/ {print \$2; exit}" "$T/info"); [ -n "$LVL" ] && SQOPTS="$SQOPTS -Xcompression-level $LVL"
-  # Archivo pseudo = cabecera de texto + datos. Solo edito la cabecera; los datos no se tocan
-  unsquashfs -pf "$T/fs.pf" "$T/inst.sqfs" >/dev/null
-  rm -f "$T/inst.sqfs"
-  OFF=$(grep -abo -m1 "^# START OF DATA - DO NOT MODIFY$" "$T/fs.pf" | cut -d: -f1)
-  [ -n "$OFF" ] || { echo "ERROR: no entiendo la descripción del instalador. Pon el disco (sda, nvme0n1...) en DISK y la MAC de la tarjeta en MAC."; exit 1; }
-  head -c "$OFF" "$T/fs.pf" > "$T/cabecera"
-  grep -q "^usr/bin/proxmox-fetch-answer [A-Za-z] " "$T/cabecera" \
-    || { echo "ERROR: no encuentro proxmox-fetch-answer en el instalador. Pon el disco (sda, nvme0n1...) en DISK y la MAC de la tarjeta en MAC."; exit 1; }
-  # El original pasa a .real y en su sitio va elegir-disco.sh
-  sed -i "s|^usr/bin/proxmox-fetch-answer \([A-Za-z]\) |usr/bin/proxmox-fetch-answer.real \1 |" "$T/cabecera"
-  cp build/elegir-disco.sh "$T/elegir-disco.sh"
-  echo "usr/bin/proxmox-fetch-answer f 755 0 0 cat $T/elegir-disco.sh" > "$T/extra.pf"
-  { cat "$T/cabecera"; tail -c +"$((OFF + 1))" "$T/fs.pf"; } \
-    | mksquashfs - "$T/new.sqfs" -pf - -pf "$T/extra.pf" $SQOPTS -noappend -quiet -no-progress
-  rm -f "$T/fs.pf"
-  # Igual que proxmox-auto-install-assistant: se modifica la ISO en su sitio (-dev), sin tocar
-  # la zona de arranque (keep) y conservando el UUID, que GRUB usa para encontrar el volumen.
-  # Reescribirla entera (-outdev + replay) rompe el MBR/GPT híbrido de la ISO de Proxmox.
-  UUID=$(xorriso -indev "$OUT" -report_el_torito as_mkisofs 2>/dev/null | sed -n "s/^--modification-date=.\([0-9]*\).*/\1/p")
-  [ -n "$UUID" ] || { echo "ERROR: no puedo leer el UUID de la ISO"; exit 1; }
-  cp "$OUT" "$OUT.new"
-  xorriso -boot_image any keep -volume_date uuid "$UUID" -dev "$OUT.new" \
-      -update "$T/new.sqfs" /pve-installer.squashfs >/dev/null 2>&1 \
-    || { rm -f "$OUT.new"; echo "ERROR: no pude reempaquetar la ISO"; exit 1; }
-  mv -f "$OUT.new" "$OUT"
-  rm -rf "$T"
-  echo "elegir-disco.sh instalado"
-fi'
+# El script que crea la ISO está en lib/iso-build.sh: se ejecuta tal cual en tu equipo
+# o dentro del contenedor Debian
+ISO_BUILD_SCRIPT=$(cat "$SCRIPT_DIR/lib/iso-build.sh" 2>/dev/null) \
+  || die "No encuentro $SCRIPT_DIR/lib/iso-build.sh (clona el repo completo)."
 
 b64() { base64 < "$1" | tr -d '\n\r'; }
 
@@ -1522,8 +1458,8 @@ iso_download() {
   done
   [ -n "$iso" ] || { printf '  %s No pude consultar las ISOs de Proxmox (¿sin internet?)\n' "$KO"; return 1; }
   printf '  %s Última versión: %s\n' "$OK" "$iso"
-  local isopath="$PRIV/isos/$iso" sums want got
-  mkdir -p "$PRIV/isos"
+  local isopath="$SECRETS_DIR/isos/$iso" sums want got
+  mkdir -p "$SECRETS_DIR/isos"
   sums=$(curl -fsSL --retry 3 --retry-delay 5 --max-time 30 "$base/SHA256SUMS" 2>/dev/null)
   want=$(printf '%s\n' "$sums" | awk -v f="$iso" '$2==f || $2=="*"f {print $1}' | head -1)
   if [ -f "$isopath" ] && [ -n "$want" ] && [ "$(sha256_of "$isopath")" = "$want" ]; then
@@ -1551,13 +1487,13 @@ iso_certs() {
   CERTS=0
   [ "$TIPO" = nodo ] && return 0     # un nodo no tiene nginx
   while :; do
-    CERT_DIR="$PRIV/certs"
-    [ -f "$PRIV/certs/$SRV_ID/fullchain.pem" ] && CERT_DIR="$PRIV/certs/$SRV_ID"
+    CERT_DIR="$SECRETS_DIR/certs"
+    [ -f "$SECRETS_DIR/certs/$SRV_ID/fullchain.pem" ] && CERT_DIR="$SECRETS_DIR/certs/$SRV_ID"
     if [ -f "$CERT_DIR/fullchain.pem" ] && [ -f "$CERT_DIR/privkey.pem" ]; then
       if grep -q "BEGIN CERTIFICATE" "$CERT_DIR/fullchain.pem" && grep -q "PRIVATE KEY" "$CERT_DIR/privkey.pem"; then
-        printf '  %s Certificados en infra/%s\n' "$OK" "${CERT_DIR#"$HL_DIR"/}"; CERTS=1; return 0
+        printf '  %s Certificados en infra/%s\n' "$OK" "${CERT_DIR#"$INFRA_DIR"/}"; CERTS=1; return 0
       fi
-      printf '  %s Los archivos de infra/%s no parecen certificados PEM\n' "$KO" "${CERT_DIR#"$HL_DIR"/}"
+      printf '  %s Los archivos de infra/%s no parecen certificados PEM\n' "$KO" "${CERT_DIR#"$INFRA_DIR"/}"
     else
       printf '  %s No hay certificados en infra/secrets/certs/ (ni en infra/secrets/certs/%s/)\n' "$WARN" "$SRV_ID"
     fi
@@ -1570,7 +1506,7 @@ iso_certs() {
 # Crea la ISO del servidor cargado con la ISO oficial ISO_SRC y la contraseña ROOTPW.
 # → ISO_OUT. Devuelve 1 si falla.
 iso_build() {
-  local build="$PRIV/isos/build"
+  local build="$SECRETS_DIR/isos/build"
   rm -rf "$build"; mkdir -p "$build"; chmod 700 "$build"
   cp "$SRV_DIR/answer.toml" "$build/answer.toml"
   # elegir-disco.sh va dentro del instalador si hay disco max/min o MAC automática
@@ -1604,20 +1540,20 @@ iso_build() {
     if [ -n "$disk_mode" ] && [ "$(id -u)" != 0 ]; then
       printf '  %s Con DISK=max/min o MAC automática hay que crear la ISO como root (o con Docker)\n' "$KO"; rm -rf "$build"; return 1
     fi
-    ( export WORK="$PRIV/isos" SRC_ISO="$ISO_SRC" DISK_MODE="$disk_mode"; bash -c "$ISO_BUILD_SCRIPT" ) || rc=$?
+    ( export WORK="$SECRETS_DIR/isos" SRC_ISO="$ISO_SRC" DISK_MODE="$disk_mode"; bash -c "$ISO_BUILD_SCRIPT" ) || rc=$?
   else
-    local mnt="$PRIV/isos"
-    [ "$OS_KIND" = win ] && mnt=$(to_win "$PRIV/isos")
+    local mnt="$SECRETS_DIR/isos"
+    [ "$OS_KIND" = win ] && mnt=$(to_win "$SECRETS_DIR/isos")
     MSYS_NO_PATHCONV=1 docker run --rm --platform linux/amd64 \
       -e WORK=/work -e SRC_ISO="$ISO_SRC" -e DISK_MODE="$disk_mode" -v "$mnt:/work" debian:trixie \
       bash -c "$ISO_BUILD_SCRIPT" || rc=$?
   fi
   rm -f "$build/rootpw.txt"
 
-  local out; out=$(ls -t "$PRIV"/isos/*-auto-from-iso.iso 2>/dev/null | head -1)
+  local out; out=$(ls -t "$SECRETS_DIR"/isos/*-auto-from-iso.iso 2>/dev/null | head -1)
   if [ "$rc" != 0 ] || [ -z "$out" ]; then
     printf '  %s No se pudo crear la ISO de %s (código %s). Revisa los mensajes de arriba.\n' "$KO" "$SRV_ID" "$rc"
-    rm -rf "$build"; rm -f "$PRIV"/isos/*-auto-from-iso.iso; return 1
+    rm -rf "$build"; rm -f "$SECRETS_DIR"/isos/*-auto-from-iso.iso; return 1
   fi
   # Una ISO por servidor (secrets/isos/NN-nombre.iso): la nueva sustituye a la anterior
   ISO_OUT="$SRV_ISO"
@@ -1710,7 +1646,7 @@ EOF
   pause
 }
 
-# --- 3. Preparar mi PC --------------------------------------------------------------
+# --- Preparar mi PC -----------------------------------------------------------------
 tf_arch() { case "$(uname -m)" in x86_64|amd64) echo amd64 ;; arm64|aarch64) echo arm64 ;; *) echo amd64 ;; esac; }
 
 install_terraform_zip() {
@@ -1886,9 +1822,9 @@ do_fetch() {
 # Trae /root/INSTALACION-DATOS.md del servidor cargado. Devuelve 1 si lo cancelas.
 fetch_one() {
   printf '\n  %s%s%s\n' "$B" "$SRV_ID" "$N"
-  mkdir -p "$SRV_DATA"; chmod 700 "$PRIV" "$PRIV/data" "$SRV_DATA" 2>/dev/null
+  mkdir -p "$SRV_DATA"; chmod 700 "$SECRETS_DIR" "$SECRETS_DIR/data" "$SRV_DATA" 2>/dev/null
   local dest="$SRV_DATA/INSTALACION-DATOS.md" rel err
-  rel="${dest#"$HL_DIR"/}"
+  rel="${dest#"$INFRA_DIR"/}"
   printf '  %sConectando con root@%s...%s\n' "$D" "$PVE_IP" "$N"
   # Espera en vez de fallar: red que aún no responde (o permiso de red local en
   # macOS) y servidor que todavía está terminando el primer arranque
