@@ -1,9 +1,9 @@
-# Cambia los certificados de nginx por los de privado/certs/
+# Cambia los certificados de nginx por los de secrets/certs/
 #   ansible-playbook playbooks/update-certs.yml
 - name: Actualizar certificados de nginx
   hosts: nginx
   vars:
-    certs_dir: "{{ playbook_dir }}/../../privado/certs"
+    certs_dir: "{{ playbook_dir }}/../../../secrets/certs"
   tasks:
     - name: Copiar certificado
       ansible.builtin.copy:

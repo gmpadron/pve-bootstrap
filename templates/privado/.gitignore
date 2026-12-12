@@ -1,5 +1,0 @@
-# Carpeta privada: certificados, ISOs, contraseñas y datos del servidor.
-# Nada de aquí se sube a git, salvo este archivo y el README.
-*
-!.gitignore
-!README.md

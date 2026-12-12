@@ -1,14 +1,14 @@
-# Carpeta privada (certificados, ISOs, contraseñas, datos de los servidores)
-privado/*
-!privado/.gitignore
-!privado/README.md
+# secrets/: certificados, ISOs, contraseñas y tokens. Nunca a git.
+secrets/
 
-# Terraform (una carpeta por servidor; el estado puede tener secretos)
+# Terraform: el state puede tener secretos
 .terraform/
 .terraform.lock.hcl
 *.tfstate
 *.tfstate.*
 *.tfvars
+# ...salvo los valores que genera pve-bootstrap.sh (no son secretos)
+!pve-bootstrap.auto.tfvars
 
 # Por si acaso
 *.iso

@@ -120,7 +120,7 @@ Token de Terraform: \`$TOKEN\`"
 
    | Pantalla | Valor |
    |---|---|
-   | Certificate Authority | un nombre (p. ej. \"Defguard CA $SRV_ID\"), 10 años. Guarda el .pem que descarga en \`infra/privado/$SRV_ID/\` |
+   | Certificate Authority | un nombre (p. ej. \"Defguard CA $SRV_ID\"), 10 años. Guarda el .pem que descarga en \`infra/secrets/data/$SRV_ID/\` |
    | Edge / Gateway | se adoptan solos (\`edge:50051\`, \`gateway:50066\`). Si te los pide: dirección \`edge\` puerto 50051 y \`gateway\` puerto 50066; **no** ejecutes el comando docker que enseña, ya están desplegados |
    | Internal URL | https://$PANEL_DOMAIN · SSL: **Do not configure SSL** (lo pone nginx) |
    | External URL | https://$ENROLL_DOMAIN · SSL: **Do not configure SSL** |
@@ -145,7 +145,7 @@ Generado el $(date '+%Y-%m-%d %H:%M') por first-boot.sh. **Estado: $estado.**
 > Llévate este archivo y bórralo del servidor. Desde tu ordenador:
 > \`bash pve-bootstrap.sh\` → **Mi PC → Traer datos**, o a mano:
 >
->     scp root@$PVE_IP:/root/INSTALACION-DATOS.md infra/privado/$SRV_ID/datos/
+>     scp root@$PVE_IP:/root/INSTALACION-DATOS.md infra/secrets/data/$SRV_ID/
 >     ssh root@$PVE_IP shred -u /root/INSTALACION-DATOS.md
 
 ## Estado

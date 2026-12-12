@@ -130,29 +130,38 @@ El registro completo queda en `/var/log/pve-bootstrap.log`.
 
 ```
 infra/
-├── servidores/
-│   ├── 00-pve01/      contenido de su ISO, su README, VARIABLES.md y copia del .env
+├── README.md              el único README: carpetas, pasos y ficha de cada servidor
+├── iac/                   Infrastructure as Code: donde trabajas
+│   ├── terraform/
+│   │   ├── ejemplo-vm.tf.example
+│   │   └── 00-pve01/      un Terraform (y un state) por servidor independiente;
+│   │                      los nodos de un cluster van en el de su principal
+│   └── ansible/
+│       ├── playbooks/     actualizar.yml, update-certs.yml
+│       └── inventory/     pve-bootstrap.yml (todos los servidores) y los tuyos
+├── bootstrap/             lo que va dentro de cada ISO (se rehace al guardar)
+│   ├── 00-pve01/          answer.toml, first-boot.sh…
 │   └── 01-pve02/
-├── terraform/
-│   └── 00-pve01/      un Terraform (y un estado) por servidor independiente;
-│                      los nodos de un cluster se gestionan desde el de su principal
-├── ansible/           inventario con todos los servidores, update-certs.yml, actualizar.yml
-├── privado/           en .gitignore
-│   ├── certs/         tus certificados (para todos)
-│   ├── iso/           la ISO oficial descargada
-│   └── 00-pve01/      su ISO automática y sus datos (contraseñas, token)
-└── README.md          lista de servidores
+└── secrets/               en .gitignore
+    ├── certs/             tus certificados (para todos; o certs/NN-nombre/ para uno)
+    ├── isos/              la ISO oficial y la de cada servidor (00-pve01.iso…)
+    └── data/00-pve01/     contraseñas y token que genera el servidor
 ```
 
+**Quién toca qué:** en `iac/` trabajas tú. Lo que crea el script ahí se crea una vez y ya
+es tuyo; solo rehace `pve-bootstrap.auto.tfvars` y `inventory/pve-bootstrap.yml`.
+`bootstrap/` es del script y se rehace entero. La configuración de cada servidor vive
+solo en su `.env`.
+
 `infra/` puede usarse como repositorio privado de tu infraestructura: su
-`.gitignore` ya excluye `privado/`.
+`.gitignore` ya excluye `secrets/` y el state de Terraform.
 
 ## Seguridad
 
 - La ISO incluye la clave privada de tus certificados: guarda el USB como una contraseña.
 - El panel de Defguard solo es accesible desde la LAN y la VPN; solo el enrollment es público.
 - `INSTALACION-DATOS.md` contiene contraseñas: tráelo con **Mi PC → Traer datos** y bórralo del servidor.
-- Revisa `infra/servidores/NN-nombre/first-boot.sh` antes de crear la ISO: es exactamente lo que se ejecutará.
+- Revisa `infra/bootstrap/NN-nombre/first-boot.sh` antes de crear la ISO: es exactamente lo que se ejecutará.
 
 ## Después de instalar
 

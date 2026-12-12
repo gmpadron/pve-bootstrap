@@ -1,4 +1,5 @@
-# VM de ejemplo. Cópialo a ejemplo-vm.tf para usarlo.
+# VM de ejemplo. Cópialo a la carpeta de un servidor como ejemplo-vm.tf para usarlo:
+#   cp ../ejemplo-vm.tf.example ejemplo-vm.tf
 
 resource "proxmox_virtual_environment_download_file" "debian13" {
   content_type = "import"

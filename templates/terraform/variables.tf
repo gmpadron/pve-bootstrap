@@ -1,52 +1,49 @@
+# Variables de este servidor. Sus valores están en pve-bootstrap.auto.tfvars, que
+# pve-bootstrap.sh rehace al guardar el servidor. Este archivo es tuyo: añade las tuyas.
+
 variable "node_name" {
   description = "Nodo de este servidor"
   type        = string
-  default     = "@@NODE_NAME@@"
 }
 
 variable "nodes" {
   description = "Todos los nodos del cluster (este servidor y los que se le unan)"
   type        = list(string)
-  default     = @@CLUSTER_NODES@@
 }
 
 variable "pve_ip" {
-  type    = string
-  default = "@@PVE_IP@@"
+  description = "IP del host Proxmox"
+  type        = string
 }
 
 variable "prefix" {
-  type    = number
-  default = @@PREFIX@@
+  description = "Máscara de red corta (24 = 255.255.255.0)"
+  type        = number
 }
 
 variable "lan_gateway" {
-  type    = string
-  default = "@@GATEWAY@@"
+  type = string
 }
 
 variable "dns_server" {
-  type    = string
-  default = "@@DNS@@"
+  type = string
 }
 
 variable "admin_user" {
-  type    = string
-  default = "@@ADMIN_USER@@"
+  type = string
 }
 
 variable "ssh_public_key" {
   description = "Tu clave pública SSH (la misma que lleva la ISO)"
   type        = string
-  default     = "@@SSH_PUB_KEY@@"
 }
 
 variable "datastore" {
-  type    = string
-  default = "@@DATASTORE@@"
+  description = "Almacenamiento de los discos de las VMs"
+  type        = string
 }
 
 variable "bridge" {
-  type    = string
-  default = "@@BRIDGE@@"
+  description = "Bridge de red de las VMs"
+  type        = string
 }
