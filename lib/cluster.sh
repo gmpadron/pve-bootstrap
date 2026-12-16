@@ -12,10 +12,10 @@ SSH_OPTS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o BatchMode=
 do_cluster() {
   CUR_SECTION=""; header
   printf '  %sUnir nodos al cluster%s\n\n' "$B" "$N"
-  has ssh || { printf '  %s Falta ssh (OpenSSH)\n' "$KO"; pause; return; }
+  has ssh || { bad "$(printf 'Falta ssh (OpenSSH)')"; pause; return; }
   pick_servers "¿Qué nodo uno a su cluster?" cluster || return
   if ! ssh-add -l >/dev/null 2>&1; then
-    printf '  %s Tu agente SSH (SSH agent) no tiene claves (ssh-add -l). El nodo usa tu clave para entrar en el principal:\n' "$KO"
+    bad "$(printf 'Tu agente SSH (SSH agent) no tiene claves (ssh-add -l). El nodo usa tu clave para entrar en el principal:')"
     printf '    %scarga tu clave (ssh-add, o activa el agente SSH de tu gestor de contraseñas) y vuelve.%s\n' "$D" "$N"
     pause; return
   fi
@@ -25,7 +25,7 @@ do_cluster() {
     list="$list    $SRV_ID ($PVE_IP) → cluster de $PRINCIPAL_ID"$'\n'
   done
   printf '  Voy a unir:\n%s\n' "$list"
-  printf '  %s Cada nodo tiene que estar instalado y sin VMs ni contenedores.\n' "$WARN"
+  warn "$(printf 'Cada nodo tiene que estar instalado y sin VMs ni contenedores.')"
   printf '    %sSu configuración de Proxmox (/etc/pve) se sustituye por la del cluster;%s\n' "$D" "$N"
   printf '    %ssus discos extra se vuelven a añadir solos. Para separarlo después hay que reinstalarlo.%s\n\n' "$D" "$N"
   menu "¿Los uno?" "Sí, unirlos|uno detrás de otro" "No|volver al menú"
@@ -41,7 +41,7 @@ do_cluster() {
     total=$(ssh $SSH_OPTS "root@$PVE_IP" "pvecm nodes 2>/dev/null | awk '\$1 ~ /^[0-9]+\$/' | wc -l" 2>/dev/null | tr -d ' ')
     if [ "$total" = 2 ]; then
       echo
-      printf '  %s El cluster tiene 2 nodos: si uno se apaga, el otro se bloquea (sin quórum).\n' "$WARN"
+      warn "$(printf 'El cluster tiene 2 nodos: si uno se apaga, el otro se bloquea (sin quórum).')"
       printf '    %sAñade un tercer nodo o un QDevice (cualquier equipo pequeño con corosync-qnetd).%s\n' "$D" "$N"
     fi
   fi
@@ -53,7 +53,7 @@ join_one() {
   local pf
   printf '\n  %s%s%s → %s\n' "$B" "$SRV_ID" "$N" "$PRINCIPAL_ID"
   pf=$(env_file "$CLUSTER")
-  [ -f "$pf" ] || { printf '  %s No existe %s\n' "$KO" "$pf"; return 1; }
+  [ -f "$pf" ] || { bad "$(printf 'No existe %s' "$pf")"; return 1; }
   # Datos de esta unión: el nodo (cargado) y su principal
   J_NIP="$PVE_IP"; J_NNODE="$NODE_NAME"
   J_PIP=$(load_env "$pf" nokey; echo "$PVE_IP"); J_PNODE=$(load_env "$pf" nokey; echo "$NODE_NAME")
@@ -68,7 +68,7 @@ join_one() {
   join_add || return 1
   join_storage
   : > "$SRV_DATA/EN-CLUSTER"
-  printf '  %s Listo. Desde ahora %s se gestiona con iac/terraform/%s (node_name = "%s")\n' "$OK" "$J_NNODE" "$PRINCIPAL_ID" "$J_NNODE"
+  good "$(printf 'Listo. Desde ahora %s se gestiona con iac/terraform/%s (node_name = "%s")' "$J_NNODE" "$PRINCIPAL_ID" "$J_NNODE")"
 }
 
 # ¿Se puede unir? Los dos responden, el nodo no está en otro cluster y está vacío.
@@ -76,17 +76,17 @@ join_one() {
 join_check() {
   local out
   if ! ssh $SSH_OPTS "root@$J_PIP" true 2>/dev/null; then
-    printf '  %s No puedo entrar en el principal (root@%s). ¿Está encendido? Prueba antes Traer datos.\n' "$KO" "$J_PIP"; return 1
+    bad "$(printf 'No puedo entrar en el principal (root@%s). ¿Está encendido? Prueba antes Traer datos.' "$J_PIP")"; return 1
   fi
   if ! ssh $SSH_OPTS "root@$J_NIP" true 2>/dev/null; then
-    printf '  %s No puedo entrar en el nodo (root@%s). ¿Está instalado? Prueba antes Traer datos.\n' "$KO" "$J_NIP"; return 1
+    bad "$(printf 'No puedo entrar en el nodo (root@%s). ¿Está instalado? Prueba antes Traer datos.' "$J_NIP")"; return 1
   fi
-  printf '  %s Conexión con %s y %s\n' "$OK" "$J_PIP" "$J_NIP"
+  good "$(printf 'Conexión con %s y %s' "$J_PIP" "$J_NIP")"
   if cluster_has_node; then
-    printf '  %s %s ya está en el cluster\n' "$OK" "$J_NNODE"; return 3
+    good "$(printf '%s ya está en el cluster' "$J_NNODE")"; return 3
   fi
   if ssh $SSH_OPTS "root@$J_NIP" "test -f /etc/pve/corosync.conf"; then
-    printf '  %s %s ya está en OTRO cluster. Para cambiarlo hay que reinstalarlo.\n' "$KO" "$J_NNODE"; return 1
+    bad "$(printf '%s ya está en OTRO cluster. Para cambiarlo hay que reinstalarlo.' "$J_NNODE")"; return 1
   fi
   out=$(ssh $SSH_OPTS "root@$J_NIP" "qm list 2>/dev/null | tail -n +2; pct list 2>/dev/null | tail -n +2")
   if [ -n "$out" ]; then
@@ -106,8 +106,8 @@ join_cluster_exists() {
   ssh $SSH_OPTS "root@$J_PIP" "test -f /etc/pve/corosync.conf" && return 0
   printf '  %sCreando el cluster «%s» en %s...%s\n' "$D" "$cname" "$J_PNODE" "$N"
   ssh $SSH_OPTS "root@$J_PIP" "pvecm create '$cname'" >/dev/null 2>&1 \
-    || { printf '  %s No pude crear el cluster (mira: ssh root@%s pvecm status)\n' "$KO" "$J_PIP"; return 1; }
-  printf '  %s Cluster «%s» creado en %s\n' "$OK" "$cname" "$J_PNODE"
+    || { bad "$(printf 'No pude crear el cluster (mira: ssh root@%s pvecm status)' "$J_PIP")"; return 1; }
+  good "$(printf 'Cluster «%s» creado en %s' "$cname" "$J_PNODE")"
 }
 
 # Une el nodo: entra en el principal por SSH con tu clave (ssh -A) y espera a verlo dentro
@@ -115,7 +115,7 @@ join_add() {
   local out i=0
   printf '  %sUniendo %s (si tu agente SSH pide confirmación, apruébala)...%s\n' "$D" "$J_NNODE" "$N"
   ssh -A $SSH_OPTS "root@$J_NIP" "ssh $SSH_OPTS root@$J_PIP true" >/dev/null 2>&1 \
-    || { printf '  %s El nodo no puede entrar en el principal con tu clave (¿reenvío del agente bloqueado? agent forwarding)\n' "$KO"; return 1; }
+    || { bad "$(printf 'El nodo no puede entrar en el principal con tu clave (¿reenvío del agente bloqueado? agent forwarding)')"; return 1; }
   if ! out=$(ssh -A $SSH_OPTS "root@$J_NIP" "pvecm add $J_PIP --use_ssh 1" 2>&1); then
     printf '  %s pvecm add falló:\n%s\n' "$KO" "$(printf '%s' "$out" | tail -n 15 | sed 's/^/    /')"; return 1
   fi
@@ -123,8 +123,8 @@ join_add() {
     cluster_has_node && break
     sleep 5; i=$((i + 1))
   done
-  [ "$i" -lt 24 ] || { printf '  %s %s no aparece en el cluster tras 2 min (mira: ssh root@%s pvecm status)\n' "$KO" "$J_NNODE" "$J_PIP"; return 1; }
-  printf '  %s %s está en el cluster de %s\n' "$OK" "$J_NNODE" "$J_PNODE"
+  [ "$i" -lt 24 ] || { bad "$(printf '%s no aparece en el cluster tras 2 min (mira: ssh root@%s pvecm status)' "$J_NNODE" "$J_PIP")"; return 1; }
+  good "$(printf '%s está en el cluster de %s' "$J_NNODE" "$J_PNODE")"
 }
 
 # Almacenamiento: la configuración del cluster es una sola. Los datosN del principal pasan a

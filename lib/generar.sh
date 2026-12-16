@@ -229,5 +229,5 @@ generate_server() {
     write_tf
   fi
   write_shared
-  printf '  %s infra/bootstrap/%s %s(y iac/terraform/%s)%s\n' "$OK" "$SRV_ID" "$D" "$PRINCIPAL_ID" "$N"
+  good "$(printf 'infra/bootstrap/%s %s(y iac/terraform/%s)%s' "$SRV_ID" "$D" "$PRINCIPAL_ID" "$N")"
 }

@@ -25,10 +25,10 @@ iso_builder() {
     fi
   fi
   case "$ISO_BUILDER" in
-    local)  printf '  %s proxmox-auto-install-assistant instalado\n' "$OK" ;;
-    docker) printf '  %s Docker (prepararé las ISOs dentro de un contenedor Debian)\n' "$OK" ;;
+    local)  good "$(printf 'proxmox-auto-install-assistant instalado')" ;;
+    docker) good "$(printf 'Docker (prepararé las ISOs dentro de un contenedor Debian)')" ;;
     *)
-      printf '  %s Necesito Docker para preparar la ISO\n' "$KO"
+      bad "$(printf 'Necesito Docker para preparar la ISO')"
       printf '    %sLa herramienta de Proxmox solo funciona en Debian; con Docker la ejecuto en un contenedor.%s\n' "$D" "$N"
       case "$OS_KIND" in
         mac) printf '    %sInstala Docker Desktop u OrbStack y ábrelo antes de volver aquí.%s\n' "$D" "$N" ;;
@@ -38,7 +38,7 @@ iso_builder() {
       has docker && printf '    %sDocker está instalado pero no responde: ¿está abierto?%s\n' "$D" "$N"
       return 1 ;;
   esac
-  has curl || { printf '  %s Falta curl\n' "$KO"; return 1; }
+  has curl || { bad "$(printf 'Falta curl')"; return 1; }
 }
 
 # Última ISO oficial de Proxmox, descargada y verificada en secrets/isos → ISO_SRC
@@ -50,26 +50,26 @@ iso_download() {
     iso=$(printf '%s' "$idx" | grep -o 'proxmox-ve_[0-9][0-9.]*-[0-9][0-9]*\.iso' | sort -u | sort -V | tail -1)
     [ -n "$iso" ] && break
   done
-  [ -n "$iso" ] || { printf '  %s No pude consultar las ISOs de Proxmox (¿sin internet?)\n' "$KO"; return 1; }
-  printf '  %s Última versión: %s\n' "$OK" "$iso"
+  [ -n "$iso" ] || { bad "$(printf 'No pude consultar las ISOs de Proxmox (¿sin internet?)')"; return 1; }
+  good "$(printf 'Última versión: %s' "$iso")"
   local isopath="$SECRETS_DIR/isos/$iso" sums want got
   mkdir -p "$SECRETS_DIR/isos"
   sums=$(curl -fsSL --retry 3 --retry-delay 5 --max-time 30 "$base/SHA256SUMS" 2>/dev/null)
   want=$(printf '%s\n' "$sums" | awk -v f="$iso" '$2==f || $2=="*"f {print $1}' | head -1)
   if [ -f "$isopath" ] && [ -n "$want" ] && [ "$(sha256_of "$isopath")" = "$want" ]; then
-    printf '  %s Ya estaba descargada y verificada\n' "$OK"
+    good "$(printf 'Ya estaba descargada y verificada')"
   else
     printf '  %sDescargando %s (unos 1,5 GB)...%s\n' "$D" "$iso" "$N"
     # -C -: si se corta, continúa donde se quedó; --retry: reintenta solo
     curl -fL --retry 5 --retry-delay 10 -C - --progress-bar -o "$isopath.part" "$base/$iso" \
-      || { printf '  %s Falló la descarga (vuelve a intentarlo: seguirá donde se quedó)\n' "$KO"; return 1; }
+      || { bad "$(printf 'Falló la descarga (vuelve a intentarlo: seguirá donde se quedó)')"; return 1; }
     mv "$isopath.part" "$isopath"
     if [ -n "$want" ]; then
       got=$(sha256_of "$isopath")
-      [ "$got" = "$want" ] || { printf '  %s El SHA256 no coincide; borro la descarga\n' "$KO"; rm -f "$isopath"; return 1; }
-      printf '  %s Descargada y verificada (SHA256)\n' "$OK"
+      [ "$got" = "$want" ] || { bad "$(printf 'El SHA256 no coincide; borro la descarga')"; rm -f "$isopath"; return 1; }
+      good "$(printf 'Descargada y verificada (SHA256)')"
     else
-      printf '  %s Descargada, pero no encontré el SHA256 para verificarla\n' "$WARN"
+      warn "$(printf 'Descargada, pero no encontré el SHA256 para verificarla')"
     fi
   fi
   ISO_SRC="$iso"
@@ -85,11 +85,11 @@ iso_certs() {
     [ -f "$SECRETS_DIR/certs/$SRV_ID/fullchain.pem" ] && CERT_DIR="$SECRETS_DIR/certs/$SRV_ID"
     if [ -f "$CERT_DIR/fullchain.pem" ] && [ -f "$CERT_DIR/privkey.pem" ]; then
       if grep -q "BEGIN CERTIFICATE" "$CERT_DIR/fullchain.pem" && grep -q "PRIVATE KEY" "$CERT_DIR/privkey.pem"; then
-        printf '  %s Certificados en infra/%s\n' "$OK" "${CERT_DIR#"$INFRA_DIR"/}"; CERTS=1; return 0
+        good "$(printf 'Certificados en infra/%s' "${CERT_DIR#"$INFRA_DIR"/}")"; CERTS=1; return 0
       fi
-      printf '  %s Los archivos de infra/%s no parecen certificados PEM\n' "$KO" "${CERT_DIR#"$INFRA_DIR"/}"
+      bad "$(printf 'Los archivos de infra/%s no parecen certificados PEM' "${CERT_DIR#"$INFRA_DIR"/}")"
     else
-      printf '  %s No hay certificados en infra/secrets/certs/ (ni en infra/secrets/certs/%s/)\n' "$WARN" "$SRV_ID"
+      warn "$(printf 'No hay certificados en infra/secrets/certs/ (ni en infra/secrets/certs/%s/)' "$SRV_ID")"
     fi
     menu "¿Qué hago?" "Ya los copié|volver a comprobar" \
       "Seguir sin certificados|nginx con uno autofirmado temporal" "Volver|al menú"
@@ -125,14 +125,14 @@ iso_build() {
   done < "$SRV_DIR/first-boot.sh" > "$build/first-boot.sh"
   rm -f "$build/embed.txt"
   local size; size=$(wc -c < "$build/first-boot.sh" | tr -d ' ')
-  [ "$size" -lt 1048576 ] || { printf '  %s first-boot.sh supera 1 MiB\n' "$KO"; rm -rf "$build"; return 1; }
-  printf '  %s first-boot.sh preparado (%s KB)\n' "$OK" "$((size / 1024))"
+  [ "$size" -lt 1048576 ] || { bad "$(printf 'first-boot.sh supera 1 MiB')"; rm -rf "$build"; return 1; }
+  good "$(printf 'first-boot.sh preparado (%s KB)' "$((size / 1024))")"
 
   printf '  %sCreando la ISO de %s (puede tardar unos minutos)...%s\n' "$D" "$SRV_ID" "$N"
   local rc=0
   if [ "$ISO_BUILDER" = local ]; then
     if [ -n "$disk_mode" ] && [ "$(id -u)" != 0 ]; then
-      printf '  %s Con DISK=max/min o MAC automática hay que crear la ISO como root (o con Docker)\n' "$KO"; rm -rf "$build"; return 1
+      bad "$(printf 'Con DISK=max/min o MAC automática hay que crear la ISO como root (o con Docker)')"; rm -rf "$build"; return 1
     fi
     ( export WORK="$SECRETS_DIR/isos" SRC_ISO="$ISO_SRC" DISK_MODE="$disk_mode"; bash -c "$ISO_BUILD_SCRIPT" ) || rc=$?
   else
@@ -146,7 +146,7 @@ iso_build() {
 
   local out; out=$(ls -t "$SECRETS_DIR"/isos/*-auto-from-iso.iso 2>/dev/null | head -1)
   if [ "$rc" != 0 ] || [ -z "$out" ]; then
-    printf '  %s No se pudo crear la ISO de %s (código %s). Revisa los mensajes de arriba.\n' "$KO" "$SRV_ID" "$rc"
+    bad "$(printf 'No se pudo crear la ISO de %s (código %s). Revisa los mensajes de arriba.' "$SRV_ID" "$rc")"
     rm -rf "$build"; rm -f "$SECRETS_DIR"/isos/*-auto-from-iso.iso; return 1
   fi
   # Una ISO por servidor (secrets/isos/NN-nombre.iso): la nueva sustituye a la anterior
@@ -176,7 +176,7 @@ make_isos() {
     if iso_build; then
       [ "$PWMODE" = gen ] && save_rootpw
       done_list="$done_list$SRV_ID|$ISO_OUT|$DISK_TXT|$CERTS|$TIPO"$'\n'
-      printf '  %s ISO de %s lista\n' "$OK" "$SRV_ID"
+      good "$(printf 'ISO de %s lista' "$SRV_ID")"
     else
       fail=1
     fi
@@ -192,10 +192,10 @@ isos_data_ok() {
   for f in "$@"; do
     load_env "$f"; miss=""
     for v in DISK DOMAIN ADMIN_EMAIL SSH_PUB_KEY; do { [ "${!v}" = PENDIENTE ] || [ -z "${!v}" ]; } && miss="$miss $v"; done
-    [ -n "$miss" ] && { printf '  %s %s: faltan datos:%s\n' "$KO" "$SRV_ID" "$miss"; bad=1; }
+    [ -n "$miss" ] && { bad "$(printf '%s: faltan datos:%s' "$SRV_ID" "$miss")"; bad=1; }
   done
   [ "$bad" = 0 ] || { printf '    %sRellénalos (Servidores → Editar un servidor) y vuelve a intentarlo.%s\n' "$D" "$N"; return 1; }
-  printf '  %s Configuración completa\n' "$OK"
+  good "$(printf 'Configuración completa')"
 }
 
 # Contraseña de root → PWMODE (gen = una aleatoria por servidor · own = la escribes tú) y ROOTPW
@@ -215,7 +215,7 @@ ask_rootpw() {
     printf '%s?%s Contraseña de root (mín. 8): ' "$G" "$N"; IFS= read -rs ROOTPW; echo
     printf '%s?%s Repítela: ' "$G" "$N"; IFS= read -rs rp2; echo
     [ "$ROOTPW" = "$rp2" ] && [ ${#ROOTPW} -ge 8 ] && return 0
-    printf '  %s No coinciden o tiene menos de 8 caracteres\n' "$KO"
+    bad "$(printf 'No coinciden o tiene menos de 8 caracteres')"
   done
 }
 
@@ -228,7 +228,7 @@ save_rootpw() {
 # Resumen final: ISOs creadas, avisos y siguientes pasos
 isos_summary() {
   local n="$1" fail="$2" done_list="$3" id iso dtxt c t anycert=0 anynode=0
-  printf '\n%s%s%s\n' "$G" "$LINE" "$N"
+  printf '\n%s%s%s\n' "$BR" "$LINE" "$N"
   if [ -n "$done_list" ]; then
     if [ "$n" = 1 ]; then printf '%s%sISO lista.%s\n\n' "$G" "$B" "$N"; else printf '%s%sISOs listas.%s\n\n' "$G" "$B" "$N"; fi
     while IFS='|' read -r id iso dtxt c t; do
@@ -240,8 +240,8 @@ isos_summary() {
 $done_list
 EOF
     echo
-    [ "$PWMODE" = gen ] && printf '  %s Contraseña de root en infra/secrets/data/NN-nombre/ROOT-PASSWORD.txt\n' "$WARN"
-    [ "$anycert" = 1 ] && printf '  %s Las ISOs con certificados llevan tu clave privada: guarda el USB como una contraseña\n' "$WARN"
+    [ "$PWMODE" = gen ] && warn "$(printf 'Contraseña de root en infra/secrets/data/NN-nombre/ROOT-PASSWORD.txt')"
+    [ "$anycert" = 1 ] && warn "$(printf 'Las ISOs con certificados llevan tu clave privada: guarda el USB como una contraseña')"
     printf '\n  %sSiguientes pasos%s\n' "$B" "$N"
     printf '  1. Graba cada ISO en un USB con balenaEtcher\n'
     printf '  2. Arranca cada servidor desde su USB → %sAutomated Installation%s\n' "$B" "$N"

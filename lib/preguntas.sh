@@ -28,11 +28,11 @@ sec_servidor() {
   CUR_SECTION="servidor"; header
   printf '  %sServidor%s  %s%s%s\n\n' "$B" "$N" "$D" "$(secn)" "$N"
   ask NODE_NAME "Nombre del nodo"           "$NODE_NAME" v_label
-  printf '  %s El disco se %sBORRA ENTERO%s al instalar. Míralo en el servidor con: lsblk\n' "$WARN" "$Y" "$N"
+  warn "$(printf 'El disco se %sBORRA ENTERO%s al instalar. Míralo en el servidor con: lsblk' "$Y" "$N")"
   printf '    %smax = el disco más grande · min = el más pequeño (se elige solo al instalar, sin contar USB)%s\n' "$D" "$N"
   ask DISK      "Disco de instalación"      "$DISK"      v_disk_sel 1 1
   [ "$DISK" != PENDIENTE ] && DISK=$(norm_disk "$DISK")
-  printf '  %s La MAC sale en el servidor con: ip link  (auto = la tarjeta con el cable conectado)\n' "$WARN"
+  warn "$(printf 'La MAC sale en el servidor con: ip link  (auto = la tarjeta con el cable conectado)')"
   [ -z "$MAC" ] || [ "$MAC" = PENDIENTE ] && MAC="auto"
   ask MAC       "MAC de la tarjeta de red"  "$MAC"       v_mac_auto 1
   [ "$MAC" != auto ] && MAC=$(norm_mac "$MAC")
@@ -41,7 +41,7 @@ sec_servidor() {
   ask COUNTRY   "País (código de 2 letras)" "$COUNTRY"   v_country
   COUNTRY=$(lower "$COUNTRY")
   ask TIMEZONE  "Zona horaria"              "$TIMEZONE"  v_tz
-  printf '  %s Otros discos internos: all = borrarlos y añadirlos como almacenamiento (storage: datos1, datos2...)\n' "$WARN"
+  warn "$(printf 'Otros discos internos: all = borrarlos y añadirlos como almacenamiento (storage: datos1, datos2...)')"
   printf '    %sno = no tocar ninguno. Nunca se toca el disco del sistema ni el pendrive.%s\n' "$D" "$N"
   local ex="${EXTRA_DISKS:-no}"
   ask ex        "Otros discos"              "$ex"        v_extra 1
@@ -51,7 +51,7 @@ sec_servidor() {
 sec_servicios() {
   CUR_SECTION="servicios"; header
   printf '  %sCT de nginx y VM de Defguard%s  %s%s%s\n\n' "$B" "$N" "$D" "$(secn)" "$N"
-  printf '  %s Usa IPs fuera del rango DHCP de tu router\n' "$WARN"
+  warn "$(printf 'Usa IPs fuera del rango DHCP de tu router')"
   [ -z "$NGINX_IP" ]    && NGINX_IP="$(first3 "$PVE_IP").201"
   [ -z "$DEFGUARD_IP" ] && DEFGUARD_IP="$(first3 "$PVE_IP").202"
   ask NGINX_IP      "IP del CT de nginx"       "$NGINX_IP"      v_ip
@@ -97,15 +97,15 @@ sec_usuario() {
 check_ssh_key() {
   # 1. Ya viene puesta (pve-bootstrap.env o pegada antes)
   if [ -n "$SSH_PUB_KEY" ] && [ "$SSH_PUB_KEY" != PENDIENTE ] && v_sshkey "$SSH_PUB_KEY"; then
-    printf '  %s Clave SSH: %s%s…%s\n' "$OK" "$D" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-40)" "$N"; return
+    good "$(printf 'Clave SSH: %s%s…%s' "$D" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-40)" "$N")"; return
   fi
   local real; real=$(expand_path "$SSH_PUB_PATH")
   while [ ! -f "$real" ]; do
     # 2. Agente SSH (1Password, Bitwarden, llavero...)
     if agent_key; then
-      printf '  %s Clave del agente SSH (SSH agent): %s%s…%s\n' "$OK" "$D" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-40)" "$N"; return
+      good "$(printf 'Clave del agente SSH (SSH agent): %s%s…%s' "$D" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-40)" "$N")"; return
     fi
-    printf '  %s No existe %s\n' "$WARN" "$SSH_PUB_PATH"
+    warn "$(printf 'No existe %s' "$SSH_PUB_PATH")"
     local opts=("Pegar la clave pública|public key: ssh-ed25519 AAAA... (de tu gestor de contraseñas, por ejemplo)")
     [ "$HAS_SSHKEYGEN" = 1 ] && opts+=("Crear clave ahora|ssh-keygen ed25519, te pedirá una frase de paso")
     opts+=("Usar otra ruta|ya tengo una clave en otro sitio" "Dejar PENDIENTE|la pongo después a mano")
@@ -119,7 +119,7 @@ check_ssh_key() {
         local priv="${real%.pub}"
         mkdir -p "$(dirname "$priv")" && chmod 700 "$(dirname "$priv")"
         local comment="$ADMIN_EMAIL"; [ "$comment" = PENDIENTE ] && comment="$ADMIN_USER@pve-bootstrap"
-        ssh-keygen -t ed25519 -C "$comment" -f "$priv" || printf '  %s ssh-keygen falló\n' "$KO" ;;
+        ssh-keygen -t ed25519 -C "$comment" -f "$priv" || bad "$(printf 'ssh-keygen falló')" ;;
       "Usar otra ruta")
         local m="$MODE"; MODE="guided"
         ask SSH_PUB_PATH "Ruta de la clave .pub" "" v_path
@@ -128,7 +128,7 @@ check_ssh_key() {
     esac
   done
   SSH_PUB_KEY=$(head -n 1 "$real" | tr -d '\r')
-  printf '  %s Clave SSH: %s%s…%s\n' "$OK" "$D" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-40)" "$N"
+  good "$(printf 'Clave SSH: %s%s…%s' "$D" "$(printf '%s' "$SSH_PUB_KEY" | cut -c1-40)" "$N")"
 }
 
 summary() {

@@ -9,7 +9,7 @@ show_status() {
   local info num tipo cl node ip pfx ngx dg id adm sp t st all
   info=$(all_info)
   if [ -z "$info" ]; then
-    printf '  %s Aún no hay ninguno: empieza por %sServidores → Añadir servidor%s\n' "$WARN" "$B" "$N"
+    warn "$(printf 'Aún no hay ninguno: empieza por %sServidores → Añadir servidor%s' "$B" "$N")"
   else
     while IFS='|' read -r num tipo cl node ip pfx ngx dg id adm; do
       [ -n "$num" ] || continue
@@ -21,7 +21,9 @@ show_status() {
         if [ -f "$sp/EN-CLUSTER" ]; then st="$st · cluster $OK"; else st="$st · cluster ${D}–${N}"; all=0; fi
       fi
       if [ "$all" = 1 ]; then printf '  %s ' "$OK"; else printf '  %s ' "$WARN"; fi
-      printf '%s %s %s  %s\n' "$(pad "$id" 10)" "$(pad "$ip" 15)" "$(pad "$t" 10)" "$st"
+      # En una terminal angosta (TERM_COLS, de header) el estado va en su propio renglón
+      if [ "${TERM_COLS:-80}" -lt 64 ]; then printf '%s %s %s\n      %s\n' "$(pad "$id" 10)" "$(pad "$ip" 15)" "$t" "$st"
+      else printf '%s %s %s  %s\n' "$(pad "$id" 10)" "$(pad "$ip" 15)" "$(pad "$t" 10)" "$st"; fi
     done <<EOF
 $info
 EOF
@@ -37,7 +39,7 @@ save_server() {
   CUR_SECTION=""; header
   printf '  %sGuardando %s%s\n\n' "$B" "$SRV_ID" "$N"
   derive
-  save_env "$CFG_FILE"; printf '  %s %s\n' "$OK" "$CFG_FILE"
+  save_env "$CFG_FILE"; good "$(printf '%s' "$CFG_FILE")"
   generate_server
   echo
   if ! check_envs; then
@@ -49,7 +51,7 @@ save_server() {
 # Añadir servidor: tipo, modo, preguntas, siguiente .env libre y su ISO
 do_add() {
   local num info m="${1:-}" n t node id
-  num=$(next_num) || { CUR_SECTION=""; header; printf '  %s Ya hay 99 servidores (01-99)\n' "$KO"; pause; return; }
+  num=$(next_num) || { CUR_SECTION=""; header; bad "$(printf 'Ya hay 99 servidores (01-99)')"; pause; return; }
   info=$(all_info)
   local tipo="independiente" cl=""
   if [ -n "$info" ]; then
@@ -96,7 +98,7 @@ do_edit() {
   local files=() opts=() f
   while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(env_files)
   CUR_SECTION=""; header
-  [ ${#files[@]} -gt 0 ] || { printf '  %s Aún no hay servidores\n' "$WARN"; pause; return; }
+  [ ${#files[@]} -gt 0 ] || { warn "$(printf 'Aún no hay servidores')"; pause; return; }
   for f in "${files[@]}"; do
     load_env "$f" nokey
     opts+=("$SRV_ID|$(basename "$f") · $PVE_IP · $TIPO")
@@ -121,7 +123,7 @@ generate_from_files() {
     validate_all || bad=1
     echo
   done
-  [ "$bad" = 0 ] || { printf '  %s Corrige los errores de arriba y vuelve a intentarlo.\n' "$KO"; return 1; }
+  [ "$bad" = 0 ] || { bad "$(printf 'Corrige los errores de arriba y vuelve a intentarlo.')"; return 1; }
   check_envs || { printf '\n  %s Corrige los .env y vuelve a intentarlo.\n' "$KO"; return 1; }
   for f in "$@"; do load_env "$f"; validate_all >/dev/null; generate_server; done
 }
@@ -133,7 +135,7 @@ do_isos() {
   printf '  %sCrear ISOs desde los .env%s\n\n' "$B" "$N"
   while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(env_files)
   if [ ${#files[@]} = 0 ]; then
-    printf '  %s No hay ningún .env en %s\n' "$KO" "$CFG_DIR"
+    bad "$(printf 'No hay ningún .env en %s' "$CFG_DIR")"
     printf '    %sAñade un servidor, o copia pve-bootstrap.env.example a pve-bootstrap.env y rellénalo%s\n' "$D" "$N"
     pause; return
   fi
