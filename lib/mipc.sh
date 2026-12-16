@@ -9,26 +9,26 @@ install_terraform_zip() {
   case "$OS_KIND" in mac) os=darwin ;; win) os=windows ;; *) os=linux ;; esac
   ver=$(curl -fsSL --max-time 15 https://checkpoint-api.hashicorp.com/v1/check/terraform 2>/dev/null \
         | grep -o '"current_version":"[^"]*"' | cut -d'"' -f4)
-  [ -n "$ver" ] || { printf '  %s No pude consultar la versión de Terraform\n' "$KO"; return 1; }
+  [ -n "$ver" ] || { bad "$(printf 'No pude consultar la versión de Terraform')"; return 1; }
   dir="$HOME/.local/bin"; [ "$OS_KIND" = win ] && dir="$HOME/bin"
   mkdir -p "$dir"
   url="https://releases.hashicorp.com/terraform/${ver}/terraform_${ver}_${os}_$(tf_arch).zip"
   tmp=$(mktemp -d 2>/dev/null || mktemp -d -t tf)
   printf '  %sDescargando Terraform %s...%s\n' "$D" "$ver" "$N"
-  curl -fsSL -o "$tmp/tf.zip" "$url" || { printf '  %s Falló la descarga\n' "$KO"; rm -rf "$tmp"; return 1; }
+  curl -fsSL -o "$tmp/tf.zip" "$url" || { bad "$(printf 'Falló la descarga')"; rm -rf "$tmp"; return 1; }
   if has unzip; then unzip -oq "$tmp/tf.zip" -d "$tmp"
   elif [ -n "$PY" ]; then "$PY" -m zipfile -e "$tmp/tf.zip" "$tmp"
   elif has powershell.exe; then powershell.exe -NoProfile -Command "Expand-Archive -Force '$(to_win "$tmp/tf.zip")' '$(to_win "$tmp")'" >/dev/null
-  else printf '  %s No tengo cómo descomprimir (instala unzip)\n' "$KO"; rm -rf "$tmp"; return 1; fi
+  else bad "$(printf 'No tengo cómo descomprimir (instala unzip)')"; rm -rf "$tmp"; return 1; fi
   if [ "$os" = windows ]; then mv "$tmp/terraform.exe" "$dir/"; else mv "$tmp/terraform" "$dir/" && chmod +x "$dir/terraform"; fi
   rm -rf "$tmp"
-  printf '  %s Terraform %s en %s\n' "$OK" "$ver" "$dir"
+  good "$(printf 'Terraform %s en %s' "$ver" "$dir")"
   case ":$PATH:" in *":$dir:"*) ;; *) printf '    %sAñade a tu PATH: export PATH="%s:$PATH"%s\n' "$D" "$dir" "$N" ;; esac
 }
 
 install_terraform() {
   if [ "$OS_KIND" = mac ] && has brew; then
-    brew tap hashicorp/tap && brew install hashicorp/tap/terraform && printf '  %s Terraform\n' "$OK"
+    brew tap hashicorp/tap && brew install hashicorp/tap/terraform && good "$(printf 'Terraform')"
   else
     install_terraform_zip
   fi
@@ -37,20 +37,20 @@ install_terraform() {
 install_ansible() {
   case "$OS_KIND" in
     mac)
-      if has brew; then brew install ansible && printf '  %s Ansible\n' "$OK"
-      else printf '  %s Instala Homebrew (brew.sh) y vuelve; Ansible se instala con brew\n' "$WARN"; fi ;;
+      if has brew; then brew install ansible && good "$(printf 'Ansible')"
+      else warn "$(printf 'Instala Homebrew (brew.sh) y vuelve; Ansible se instala con brew')"; fi ;;
     win)
-      printf '  %s Ansible no funciona en Windows directamente. Usa WSL (wsl --install) y ejecuta este script ahí\n' "$WARN" ;;
+      warn "$(printf 'Ansible no funciona en Windows directamente. Usa WSL (wsl --install) y ejecuta este script ahí')" ;;
     *)
       local cmd=""
       if has apt-get; then cmd="sudo apt-get install -y ansible"
       elif has dnf; then cmd="sudo dnf install -y ansible"
       elif has pacman; then cmd="sudo pacman -S --noconfirm ansible"
       fi
-      if [ -z "$cmd" ]; then printf '  %s No conozco tu gestor de paquetes; instala ansible a mano\n' "$WARN"; return; fi
+      if [ -z "$cmd" ]; then warn "$(printf 'No conozco tu gestor de paquetes; instala ansible a mano')"; return; fi
       printf '  Voy a ejecutar: %s%s%s\n' "$B" "$cmd" "$N"
       menu "¿Lo ejecuto? (te pedirá tu contraseña de sudo)" "Sí|instalar Ansible" "No|lo hago yo"
-      [ "$MENU_RESULT" = 0 ] && { $cmd && printf '  %s Ansible\n' "$OK"; } ;;
+      [ "$MENU_RESULT" = 0 ] && { $cmd && good "$(printf 'Ansible')"; } ;;
   esac
 }
 
@@ -106,8 +106,8 @@ do_prep_pc() {
   mark "Accesos en ~/.ssh/config" "$s" "faltan o no están todos los servidores"
   echo
   if [ $((t + a + k + s)) = 4 ]; then
-    printf '  %s Todo listo.\n' "$OK"
-    [ "$d" = 1 ] || printf '  %s Docker lo instalas tú: Docker Desktop u OrbStack (Mac), Docker Desktop (Windows)\n' "$WARN"
+    good "$(printf 'Todo listo.')"
+    [ "$d" = 1 ] || warn "$(printf 'Docker lo instalas tú: Docker Desktop u OrbStack (Mac), Docker Desktop (Windows)')"
     pause; return
   fi
   menu "¿Qué hago?" "Instalar lo que falta|preguntando antes de lo que necesite sudo" "Volver|al menú"
@@ -121,9 +121,9 @@ do_prep_pc() {
   fi
   if [ "$s" = 0 ]; then
     if [ "$have_cfg" = 1 ]; then add_ssh_config
-    else printf '  %s Los accesos SSH se añaden cuando tengas algún servidor\n' "$WARN"; fi
+    else warn "$(printf 'Los accesos SSH se añaden cuando tengas algún servidor')"; fi
   fi
-  [ "$d" = 1 ] || printf '  %s Docker lo instalas tú: Docker Desktop u OrbStack (Mac), Docker Desktop (Windows)\n' "$WARN"
+  [ "$d" = 1 ] || warn "$(printf 'Docker lo instalas tú: Docker Desktop u OrbStack (Mac), Docker Desktop (Windows)')"
   pause
 }
 
@@ -146,8 +146,8 @@ pick_servers() {
     files+=("$f"); opts+=("$SRV_ID|$st")
   done < <(env_files)
   if [ ${#files[@]} = 0 ]; then
-    if [ "$what" = cluster ]; then printf '  %s No hay ningún nodo: añade uno en %sServidores → Añadir servidor%s\n' "$WARN" "$B" "$N"
-    else printf '  %s Aún no hay servidores\n' "$WARN"; fi
+    if [ "$what" = cluster ]; then warn "$(printf 'No hay ningún nodo: añade uno en %sServidores → Añadir servidor%s' "$B" "$N")"
+    else warn "$(printf 'Aún no hay servidores')"; fi
     pause; return 1
   fi
   if [ ${#files[@]} = 1 ]; then PICKED=("${files[0]}"); return 0; fi
@@ -163,7 +163,7 @@ pick_servers() {
 do_fetch() {
   CUR_SECTION=""; header
   printf '  %sTraer datos de los servidores%s\n\n' "$B" "$N"
-  has scp || { printf '  %s Falta scp (OpenSSH)\n' "$KO"; pause; return; }
+  has scp || { bad "$(printf 'Falta scp (OpenSSH)')"; pause; return; }
   pick_servers "¿De qué servidor traigo los datos?" datos || return
   local f
   for f in "${PICKED[@]}"; do
@@ -260,29 +260,29 @@ wait_line() {
 fetch_done() {
   local dest="$1" tok
   chmod 600 "$dest"
-  printf '  %s Copiado a tu ordenador: %sinfra/%s%s\n' "$OK" "$B" "${dest#"$INFRA_DIR"/}" "$N"
+  good "$(printf 'Copiado a tu ordenador: %sinfra/%s%s' "$B" "${dest#"$INFRA_DIR"/}" "$N")"
   # Un nodo recién instalado aún no está en el cluster
   rm -f "$SRV_DATA/EN-CLUSTER"
   if [ "$TIPO" = nodo ]; then
-    printf '  %s Es un nodo: el token de Terraform es el de %s\n' "$OK" "$PRINCIPAL_ID"
+    good "$(printf 'Es un nodo: el token de Terraform es el de %s' "$PRINCIPAL_ID")"
   else
     tok=$(sed -n 's/.*\(terraform@pve!tf=[A-Za-z0-9-]*\).*/\1/p' "$dest" | head -1)
     if [ -n "$tok" ]; then
       ( umask 077; printf '%s' "$tok" > "$SRV_DATA/proxmox_token" )
-      printf '  %s Token de Terraform en %sinfra/secrets/data/%s/proxmox_token%s\n' "$OK" "$B" "$SRV_ID" "$N"
+      good "$(printf 'Token de Terraform en %sinfra/secrets/data/%s/proxmox_token%s' "$B" "$SRV_ID" "$N")"
     else
-      printf '  %s El archivo no trae token (mira la tabla de estado)\n' "$WARN"
+      warn "$(printf 'El archivo no trae token (mira la tabla de estado)')"
     fi
   fi
-  grep -q "Estado: Todo correcto" "$dest" && printf '  %s El primer arranque (first boot) terminó sin fallos\n' "$OK" \
-    || printf '  %s El primer arranque (first boot) tuvo fallos: abre el archivo y mira la tabla\n' "$WARN"
+  grep -q "Estado: Todo correcto" "$dest" && good "$(printf 'El primer arranque (first boot) terminó sin fallos')" \
+    || warn "$(printf 'El primer arranque (first boot) tuvo fallos: abre el archivo y mira la tabla')"
   echo
   printf '  Ya tienes los datos en tu ordenador. En el servidor sigue quedando una copia\n'
   printf '  en %s/root/INSTALACION-DATOS.md%s, con todas las contraseñas en texto plano.\n\n' "$B" "$N"
   menu "¿Borro la copia del servidor?" "Sí, bórrala (Recommended)|ya tengo la mía en infra/secrets/data/$SRV_ID" "No|la dejo en el servidor"
   if [ "$MENU_RESULT" = 0 ]; then
     ssh -o ConnectTimeout=10 "root@$PVE_IP" 'shred -u /root/INSTALACION-DATOS.md 2>/dev/null || rm -f /root/INSTALACION-DATOS.md' \
-      && printf '  %s Borrada del servidor. Tu copia sigue en infra/secrets/data/%s/\n' "$OK" "$SRV_ID"
+      && good "$(printf 'Borrada del servidor. Tu copia sigue en infra/secrets/data/%s/' "$SRV_ID")"
   fi
   printf '\n  Ábrelo con: %scat %s%s\n' "$B" "$dest" "$N"
   printf '  %sPasa las contraseñas a tu gestor; el paso a paso de lo que falta está dentro.%s\n' "$D" "$N"

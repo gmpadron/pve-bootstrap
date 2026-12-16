@@ -32,13 +32,13 @@ ALT=0
 alt_on()  { [ "$TTY" = 1 ] && [ "$SIMPLE" != 1 ] && [ "$ALT" = 0 ] && { printf '\033[?1049h\033[H'; ALT=1; }; }
 alt_off() { [ "$ALT" = 1 ] && { printf '\033[?1049l'; ALT=0; }; }
 cleanup() {
-  [ "$TTY" = 1 ] && printf '\033[?25h'
+  [ "$TTY" = 1 ] && printf '\033[?25h\033[?7h'   # cursor y salto de línea automático, aunque se corte a mitad de algo
   alt_off
 }
 trap cleanup EXIT
 trap 'alt_off; printf "\n%s Cancelado.\n" "$KO"; exit 130' INT
 
-die() { [ "$TTY" = 1 ] && printf '\033[?25h'; alt_off; printf '\n%s %s\n' "$KO" "$1"; exit 1; }
+die() { [ "$TTY" = 1 ] && printf '\033[?25h\033[?7h'; alt_off; printf '\n'; wrap 4 "  $KO " "$1"; exit 1; }
 
 # Lee una línea; si se acaba la entrada, sale en vez de quedarse en bucle
 readline() { IFS= read -r "$1" || die "Entrada cerrada. Saliendo."; }
@@ -91,13 +91,15 @@ header() {
   env="$OS_NAME · bash $BASH_SHORT · $tools_txt"; env=$(cut_chars "$env" $((cols - 2)))
   if _header_anim; then
     HEADER_ANIM=0
-    printf '\033[?25l'
+    # Sin salto de línea automático mientras se anima: si un cuadro se pasara del ancho, la terminal lo partiría en
+    # dos renglones y el barrido (que sube 3 renglones) pintaría el nombre encima de la línea del sistema.
+    printf '\033[?25l\033[?7l'
     f=0; while [ $f -le ${#TITLE} ]; do printf '\r'; _title_dec $f; sleep 0.012; f=$((f + 1)); done
     printf '\r%s%s%s%s%*s%s%s%s\n' "$(_title)" "$MU" "$sub" "$N" "$pad" '' "$SO" "$right" "$N"
     printf '%s●%s %s%s%s\n' "$G" "$N" "$D" "$env" "$N"
     printf '%s%s%s\n' "$BR" "$LINE" "$N"
     i=-2; while [ $i -le 15 ]; do printf '\033[3A\r'; _title $i; printf '\033[3B\r'; sleep 0.014; i=$((i + 2)); done
-    printf '\033[3A\r'; _title; printf '\033[3B\r\033[?25h'
+    printf '\033[3A\r'; _title; printf '\033[3B\r\033[?7h\033[?25h'
   else
     printf '%s%s%s%s%*s%s%s%s\n' "$(_title)" "$MU" "$sub" "$N" "$pad" '' "$SO" "$right" "$N"
     printf '%s●%s %s%s%s\n' "$G" "$N" "$D" "$env" "$N"
@@ -278,7 +280,42 @@ cut_chars() {
     printf '%s…' "$out" )
 }
 
+# ── textos largos ──
+# vlen texto: columnas que ocupa (sin los códigos de color; ñ y tildes cuentan 1).
+vlen() {
+  local t=$1
+  case $t in *$'\033'*) t=$(printf '%s' "$t" | sed $'s/\033\\[[0-9;]*m//g') ;; esac
+  case $t in *[![:print:]]*|*[$'\200'-$'\377']*) printf '%s' "$t" | LC_ALL=C tr -d '\200-\277' | wc -c | tr -d ' ' ;;
+    *) printf '%s' "${#t}" ;; esac
+}
+# wrap SANGRÍA PREFIJO TEXTO: prefijo + texto partido por palabras al ancho de la terminal; los renglones siguientes
+# llevan SANGRÍA espacios. Sin terminal, una sola línea (para los logs y la prueba rápida).
+wrap() {
+  local ind=$1 pre=$2 rest=$3 w word line len wl n=0 sp
+  if [ "$TTY" != 1 ]; then printf '%s%s\n' "$pre" "$rest"; return; fi
+  term_size; w=$((TERM_COLS - 1)); [ "$w" -lt $((ind + 12)) ] && w=$((ind + 12))
+  sp=$(printf '%*s' "$ind" '')
+  line=$pre; len=$(vlen "$pre")
+  while [ -n "$rest" ]; do
+    word=${rest%% *}
+    if [ "$word" = "$rest" ]; then rest=""; else rest=${rest#* }; fi
+    [ -n "$word" ] || continue
+    wl=$(vlen "$word")
+    if [ $n -gt 0 ] && [ $((len + 1 + wl)) -gt "$w" ]; then printf '%s\n' "$line"; line="$sp$word"; len=$((ind + wl))
+    elif [ $n = 0 ]; then line="$line$word"; len=$((len + wl))
+    else line="$line $word"; len=$((len + 1 + wl)); fi
+    n=$((n + 1))
+  done
+  printf '%s\n' "$line"
+}
+# say / good / warn / bad TEXTO: mensajes partidos al ancho (para usar en los demás archivos de lib/).
+say()  { wrap 2 "  " "$1"; }
+good() { wrap 4 "  $OK " "$1"; }
+warn() { wrap 4 "  $WARN " "$1"; }
+bad()  { wrap 4 "  $KO " "$1"; }
+
 # ask VAR "Pregunta" "defecto" validador [siempre_preguntar] [permite_vacío]
+# Si la pregunta no cabe en un renglón, va arriba partida y la respuesta se escribe debajo, tras ›.
 ask() {
   local var="$1" q="$2" def="$3" val="$4" must="${5:-0}" blank="${6:-0}" ans
   [ "$def" = "PENDIENTE" ] && def=""
@@ -288,9 +325,13 @@ ask() {
     return
   fi
   while :; do
-    if [ -n "$def" ]; then printf '%s>_%s %s %s(%s) ›%s ' "$L" "$N" "$q" "$D" "$def" "$N"
-    elif [ "$blank" = 1 ]; then printf '%s>_%s %s %s(vacío = PENDIENTE) ›%s ' "$L" "$N" "$q" "$D" "$N"
-    else printf '%s>_%s %s %s›%s ' "$L" "$N" "$q" "$D" "$N"; fi
+    local full="$q"
+    if [ -n "$def" ]; then full="$q $D($def)$N"
+    elif [ "$blank" = 1 ]; then full="$q $D(vacío = PENDIENTE)$N"; fi
+    term_size
+    if [ "$TTY" = 1 ] && [ $(( $(vlen "$full") + 12 )) -gt "$TERM_COLS" ]; then
+      wrap 3 "$L>_$N " "$full"; printf '   %s›%s ' "$D" "$N"
+    else printf '%s>_%s %s %s›%s ' "$L" "$N" "$full" "$D" "$N"; fi
     readline ans
     ans="${ans#"${ans%%[![:space:]]*}"}"; ans="${ans%"${ans##*[![:space:]]}"}"   # quitar espacios
     [ -z "$ans" ] && ans="$def"
@@ -310,7 +351,7 @@ ask() {
   done
 }
 
-mark() { if [ "$2" = 1 ]; then printf '  %s %s\n' "$OK" "$1"; else printf '  %s %s  %s%s%s\n' "$WARN" "$1" "$MU" "$3" "$N"; fi; }
+mark() { if [ "$2" = 1 ]; then wrap 4 "  $OK " "$1"; else wrap 4 "  $WARN " "$1  $MU$3$N"; fi; }
 
 pause() { printf '\n%sPulsa Enter para volver al menú%s ' "$D" "$N"; local x; readline x; }
 
@@ -323,7 +364,8 @@ wait_until() {
   local max="$1" every="$2" msg="$3" t=0; shift 3
   while ! "$@" >/dev/null 2>&1; do
     if [ "$t" -ge "$max" ]; then printf '\r\033[2K'; return 1; fi
-    printf '\r\033[2K  %s%s%s %s %s(%s s · Ctrl+C para cancelar)%s' "$Y" "$(spin_frame "$t")" "$N" "$msg" "$SO" "$t" "$N"
+    term_size   # una sola línea que se reescribe: recortada al ancho para que nunca salte de renglón
+    printf '\r\033[2K  %s%s%s %s %s(%s s · Ctrl+C para cancelar)%s' "$Y" "$(spin_frame "$t")" "$N" "$(cut_chars "$msg" $((TERM_COLS - 36)))" "$SO" "$t" "$N"
     sleep "$every"; t=$((t + every))
   done
   [ "$t" -gt 0 ] && printf '\r\033[2K'

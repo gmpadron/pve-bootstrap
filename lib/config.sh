@@ -73,7 +73,7 @@ env_files() {
 warn_bad_envs() {
   local f
   for f in "$CFG_DIR"/pve-bootstrap-0[01].env; do
-    [ -f "$f" ] && printf '  %s %s no se usa: el servidor 01 es pve-bootstrap.env; los demás van del -02 al -99\n' "$WARN" "$(basename "$f")"
+    [ -f "$f" ] && warn "$(printf '%s no se usa: el servidor 01 es pve-bootstrap.env; los demás van del -02 al -99' "$(basename "$f")")"
   done
   return 0
 }
@@ -131,23 +131,23 @@ check_envs() {
   info=$(all_info)
   [ -n "$info" ] || return 0
   dup=$(printf '%s\n' "$info" | cut -d'|' -f4 | tr 'A-Z' 'a-z' | sort | uniq -d)
-  [ -n "$dup" ] && { printf '  %s Nombre de nodo repetido en varios .env: %s\n' "$KO" "$(echo $dup)"; bad=1; }
+  [ -n "$dup" ] && { bad "$(printf 'Nombre de nodo repetido en varios .env: %s' "$(echo $dup)")"; bad=1; }
   dup=$(printf '%s\n' "$info" | awk -F'|' '{print $5; if ($2 != "nodo") {print $7; print $8}}' | sort | uniq -d)
-  [ -n "$dup" ] && { printf '  %s IP repetida en varios .env: %s\n' "$KO" "$(echo $dup)"; bad=1; }
+  [ -n "$dup" ] && { bad "$(printf 'IP repetida en varios .env: %s' "$(echo $dup)")"; bad=1; }
   while IFS='|' read -r num tipo cl node ip pfx ngx dg id adm; do
     [ "$tipo" = nodo ] || continue
     pinfo=$(printf '%s\n' "$info" | awk -F'|' -v c="$cl" '$1==c')
     if [ -z "$cl" ] || [ -z "$pinfo" ]; then
-      printf '  %s %s es un nodo, pero CLUSTER=%s no es ningún .env\n' "$KO" "$id" "${cl:-(vacío)}"; bad=1; continue
+      bad "$(printf '%s es un nodo, pero CLUSTER=%s no es ningún .env' "$id" "${cl:-(vacío)}")"; bad=1; continue
     fi
     IFS='|' read -r _ ptipo _ _ pip ppfx _ _ pid padm <<EOF
 $pinfo
 EOF
     if [ "$ptipo" = nodo ]; then
-      printf '  %s %s se une a %s, que es otro nodo: CLUSTER tiene que ser un servidor independiente\n' "$KO" "$id" "$pid"; bad=1; continue
+      bad "$(printf '%s se une a %s, que es otro nodo: CLUSTER tiene que ser un servidor independiente' "$id" "$pid")"; bad=1; continue
     fi
     if v_ip "$ip" && v_ip "$pip" && v_prefix "$ppfx" && [ "$(net_of "$ip" "$ppfx")" != "$(net_of "$pip" "$ppfx")" ]; then
-      printf '  %s %s (%s) no está en la red de %s (%s/%s): un cluster necesita la misma red\n' "$KO" "$id" "$ip" "$pid" "$pip" "$ppfx"; bad=1
+      bad "$(printf '%s (%s) no está en la red de %s (%s/%s): un cluster necesita la misma red' "$id" "$ip" "$pid" "$pip" "$ppfx")"; bad=1
     fi
     [ "$adm" != "$padm" ] && printf '  %s %s usa el usuario %s y %s usa %s: en el cluster mandan los usuarios de %s\n' \
       "$WARN" "$id" "$adm" "$pid" "$padm" "$pid"
@@ -287,27 +287,27 @@ validate_all() {
     if [ -z "$val" ] || [ "$val" = PENDIENTE ]; then
       if [ "$opt" = 1 ]; then
         printf -v "$var" '%s' PENDIENTE
-        printf '  %s %s queda PENDIENTE\n' "$WARN" "$var"
+        warn "$(printf '%s queda PENDIENTE' "$var")"
       else
-        printf '  %s %s está vacío\n' "$KO" "$var"; ERRS=1
+        bad "$(printf '%s está vacío' "$var")"; ERRS=1
       fi
       return
     fi
-    "$fn" "$val" || { printf '  %s %s=%s → %s\n' "$KO" "$var" "$val" "$VMSG"; ERRS=1; }
+    "$fn" "$val" || { bad "$(printf '%s=%s → %s' "$var" "$val" "$VMSG")"; ERRS=1; }
   }
   _chk TIPO v_tipo
   [ "$TIPO" = nodo ] && _chk CLUSTER v_num2
   _chk PVE_IP v_ip; _chk PREFIX v_prefix; _chk GATEWAY v_ip; _chk DNS v_ip
   { [ -z "$MAC" ] || [ "$MAC" = PENDIENTE ]; } && MAC="auto"
   _chk NODE_NAME v_label; _chk DISK v_disk_sel 1; _chk MAC v_mac_auto
-  [ "$MAC" = auto ] && printf '  %s MAC automática: se usará la tarjeta con el cable conectado (se detecta al instalar)\n' "$WARN"
+  [ "$MAC" = auto ] && warn "$(printf 'MAC automática: se usará la tarjeta con el cable conectado (se detecta al instalar)')"
   _chk KEYBOARD v_keyboard; _chk COUNTRY v_country; _chk TIMEZONE v_tz
   if v_extra "$EXTRA_DISKS"; then
     case "$EXTRA_DISKS" in all|ALL) EXTRA_DISKS="all"
-      printf '  %s EXTRA_DISKS=all: se BORRARÁN los demás discos internos y se añadirán como almacenamiento (storage)\n' "$WARN" ;;
+      warn "$(printf 'EXTRA_DISKS=all: se BORRARÁN los demás discos internos y se añadirán como almacenamiento (storage)')" ;;
       *) EXTRA_DISKS="" ;; esac
   else
-    printf '  %s EXTRA_DISKS=%s → %s\n' "$KO" "$EXTRA_DISKS" "$VMSG"; ERRS=1
+    bad "$(printf 'EXTRA_DISKS=%s → %s' "$EXTRA_DISKS" "$VMSG")"; ERRS=1
   fi
   _chk DOMAIN v_domain 1
   if [ "$TIPO" != nodo ]; then
@@ -318,18 +318,18 @@ validate_all() {
   fi
   _chk ADMIN_USER v_user; _chk ADMIN_EMAIL v_email 1
   if [ "$SSH_PUB_KEY" = PENDIENTE ]; then
-    printf '  %s Sin clave SSH: ni SSH_PUB_KEY, ni %s, ni agente SSH (SSH agent) (queda PENDIENTE)\n' "$WARN" "$SSH_PUB_PATH"
+    warn "$(printf 'Sin clave SSH: ni SSH_PUB_KEY, ni %s, ni agente SSH (SSH agent) (queda PENDIENTE)' "$SSH_PUB_PATH")"
   elif v_sshkey "$SSH_PUB_KEY"; then
-    printf '  %s Clave SSH desde %s\n' "$OK" "$SSH_KEY_SRC"
+    good "$(printf 'Clave SSH desde %s' "$SSH_KEY_SRC")"
   else
-    printf '  %s SSH_PUB_KEY → %s\n' "$KO" "$VMSG"; ERRS=1
+    bad "$(printf 'SSH_PUB_KEY → %s' "$VMSG")"; ERRS=1
   fi
   [ "$ERRS" = 1 ] && return 1
   [ "$DISK" != PENDIENTE ] && DISK=$(norm_disk "$DISK")
   KEYBOARD=$(lower "$KEYBOARD"); COUNTRY=$(lower "$COUNTRY")
   case "$DISK" in
-    max) printf '  %s Disco automático: el MAYOR del servidor (sin contar USB), se elige al instalar\n' "$WARN" ;;
-    min) printf '  %s Disco automático: el MENOR del servidor (sin contar USB), se elige al instalar\n' "$WARN" ;;
+    max) warn "$(printf 'Disco automático: el MAYOR del servidor (sin contar USB), se elige al instalar')" ;;
+    min) warn "$(printf 'Disco automático: el MENOR del servidor (sin contar USB), se elige al instalar')" ;;
   esac
   [ "$MAC" != auto ] && MAC=$(norm_mac "$MAC")
   [ "$TIPO" != nodo ] && VPN_CIDR="$(net_of "${VPN_CIDR%/*}" "${VPN_CIDR#*/}")/${VPN_CIDR#*/}"
@@ -348,21 +348,21 @@ cross_check() {
   for name in $names; do
     ip="${!name}"
     if [ "$(( $(ip_to_int "$ip") & m ))" -ne "$(ip_to_int "$lan")" ]; then
-      printf '  %s %s (%s) no está en la red %s/%s\n' "$KO" "$name" "$ip" "$lan" "$PREFIX"; ISSUES=1
+      bad "$(printf '%s (%s) no está en la red %s/%s' "$name" "$ip" "$lan" "$PREFIX")"; ISSUES=1
     fi
   done
   LAN_CIDR="$lan/$PREFIX"
   if [ "$TIPO" = nodo ]; then
-    [ "$PVE_IP" = "$GATEWAY" ] && { printf '  %s La IP del host es la del gateway\n' "$KO"; ISSUES=1; }
+    [ "$PVE_IP" = "$GATEWAY" ] && { bad "$(printf 'La IP del host es la del gateway')"; ISSUES=1; }
     return
   fi
   dup=$(printf '%s\n' "$PVE_IP" "$GATEWAY" "$NGINX_IP" "$DEFGUARD_IP" | sort | uniq -d)
-  [ -n "$dup" ] && { printf '  %s IP repetida: %s\n' "$KO" "$dup"; ISSUES=1; }
-  [ "$NGINX_VMID" = "$DEFGUARD_VMID" ] && { printf '  %s nginx y Defguard tienen el mismo ID\n' "$KO"; ISSUES=1; }
+  [ -n "$dup" ] && { bad "$(printf 'IP repetida: %s' "$dup")"; ISSUES=1; }
+  [ "$NGINX_VMID" = "$DEFGUARD_VMID" ] && { bad "$(printf 'nginx y Defguard tienen el mismo ID')"; ISSUES=1; }
   vnet="${VPN_CIDR%/*}"; vp="${VPN_CIDR#*/}"; small=$PREFIX
   [ "$vp" -lt "$small" ] && small=$vp
   if [ "$(net_of "$vnet" "$small")" = "$(net_of "$PVE_IP" "$small")" ]; then
-    printf '  %s La VPN (%s) se solapa con tu LAN (%s/%s)\n' "$KO" "$VPN_CIDR" "$lan" "$PREFIX"; ISSUES=1
+    bad "$(printf 'La VPN (%s) se solapa con tu LAN (%s/%s)' "$VPN_CIDR" "$lan" "$PREFIX")"; ISSUES=1
   fi
 }
 
