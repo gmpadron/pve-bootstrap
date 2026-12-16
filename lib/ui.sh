@@ -2,21 +2,30 @@
 # =============================================================================
 #  lib/ui.sh — Pantalla: colores, pantalla alternativa, salida, cabecera, menús y preguntas
 #  Lo carga pve-bootstrap.sh; no se ejecuta solo.
+#
+#  El mismo tema que el instalador de orquesta-core: acento dorado, preguntas en verde lima, ok verde, avisos
+#  naranja, errores rojo y grises para lo secundario; el nombre con degradado verde → amarillo que se descifra la
+#  primera vez. Se adapta al ancho: en una terminal angosta la descripción de la opción marcada va debajo del menú.
+#  PVE_NO_ANIM=1 (o --simple) quita la animación.
 # =============================================================================
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
-  G=$'\033[32m'; R=$'\033[31m'; Y=$'\033[33m'; B=$'\033[1m'; D=$'\033[2m'; N=$'\033[0m'
+  # G ok · R error · Y acento · L preguntas · MU y SO grises · DESC descripción · BR la raya · WN avisos
+  G=$'\033[38;5;77m'; R=$'\033[38;5;203m'; Y=$'\033[38;5;220m'; B=$'\033[1m'; D=$'\033[2m'; N=$'\033[0m'
+  L=$'\033[38;5;149m'; MU=$'\033[38;5;245m'; SO=$'\033[38;5;239m'; DESC=$'\033[38;5;252m'; BR=$'\033[38;5;107m'; WN=$'\033[38;5;208m'
   TTY=1
 else
-  G=""; R=""; Y=""; B=""; D=""; N=""
+  G=""; R=""; Y=""; B=""; D=""; N=""; L=""; MU=""; SO=""; DESC=""; BR=""; WN=""
   TTY=0
 fi
-OK="${G}✓${N}"; KO="${R}✗${N}"; WARN="${Y}!${N}"
+OK="${G}✔${N}"; KO="${R}✖${N}"; WARN="${WN}!${N}"
 
-cols=$(tput cols 2>/dev/null || echo 72)
-case "$cols" in ''|*[!0-9]*) cols=72 ;; esac
-[ "$cols" -gt 72 ] && cols=72
-LINE=$(printf '%*s' "$cols" '' | sed 's/ /─/g')
+# Ancho de la cabecera y de la raya: el de la terminal (term_size, más abajo), entre 20 y 72.
+set_cols() {
+  term_size
+  cols=$((TERM_COLS - 1)); [ "$cols" -gt 72 ] && cols=72; [ "$cols" -lt 20 ] && cols=20
+  LINE=$(printf '%*s' "$cols" '' | sed 's/ /─/g')
+}
 
 ALT=0
 # Pantalla alternativa (como vim o less): al redibujar no se acumulan copias en el historial
@@ -40,27 +49,69 @@ CUR_SECTION=""
 
 clear_screen() { [ "$TTY" = 1 ] && printf '\033[H\033[2J'; }
 
+# ── cabecera ──
+#   pve-bootstrap  Proxmox + Defguard + Terraform        v3.0
+#   ● macOS 27.2 · bash 5.3 · herramientas OK
+#   ────────────────────────────────────────────────────────────
+#   ❯ servidores · mi pc
+GRAD=(41 77 113 149 185 221)   # degradado verde → amarillo
+TITLE="pve-bootstrap"
+NOISE='01#$%&*+=<>?/|{}[]~^:;'
+HEADER_ANIM=1                  # la animación solo la primera vez
+# El nombre con degradado; las letras alrededor de la posición $1 brillan (barrido de luz).
+_title() {
+  local hi=${1:--9} n=${#TITLE} i=0 col
+  [ "$TTY" = 1 ] || { printf '%s' "$TITLE"; return; }
+  while [ $i -lt $n ]; do
+    if [ $i -ge $((hi - 1)) ] && [ $i -le $((hi + 1)) ]; then col=230; else col=${GRAD[$(( i * 6 / n ))]}; fi
+    printf '\033[1;38;5;%sm%s' "$col" "${TITLE:$i:1}"; i=$((i + 1))
+  done
+  printf '%s' "$N"
+}
+# Descifrándose: las primeras $1 letras ya están; el resto es ruido verde.
+_title_dec() {
+  local k=$1 n=${#TITLE} i=0
+  while [ $i -lt $n ]; do
+    if [ $i -lt $k ]; then printf '\033[1;38;5;%sm%s' "${GRAD[$(( i * 6 / n ))]}" "${TITLE:$i:1}"
+    else printf '\033[38;5;%sm%s' "$(( RANDOM % 2 ? 41 : 77 ))" "${NOISE:$(( RANDOM % ${#NOISE} )):1}"; fi
+    i=$((i + 1))
+  done
+  printf '%s' "$N"
+}
+_header_anim() { [ "$HEADER_ANIM" = 1 ] && [ "$TTY" = 1 ] && [ "$SIMPLE" != 1 ] && [ -z "${PVE_NO_ANIM:-}" ]; }
+
 header() {
   clear_screen
-  local tools_txt="herramientas OK"
+  set_cols
+  local tools_txt="herramientas OK" sub="  Proxmox + Defguard + Terraform" right="v$VERSION" env pad f i
   [ "$TOOLS_OK" = 1 ] || tools_txt="con avisos"
-  local left="pve-bootstrap  Proxmox + Defguard + Terraform"
-  local right="v$VERSION"
-  local pad=$(( cols - ${#left} - ${#right} ))
-  [ "$pad" -lt 1 ] && pad=1
-  printf '%s%spve-bootstrap%s  Proxmox + Defguard + Terraform%*s%s%s%s\n' \
-    "$G" "$B" "$N" "$pad" '' "$D" "$right" "$N"
-  printf '%s●%s %s · bash %s · %s\n' "$G" "$N" "$OS_NAME" "$BASH_SHORT" "$tools_txt"
-  printf '%s%s%s\n' "$G" "$LINE" "$N"
+  pad=$(( cols - ${#TITLE} - ${#sub} - ${#right} ))
+  if [ "$pad" -lt 2 ]; then sub=""; pad=$(( cols - ${#TITLE} - ${#right} )); fi
+  [ "$pad" -lt 1 ] && { right=""; pad=1; }
+  env="$OS_NAME · bash $BASH_SHORT · $tools_txt"; env=$(cut_chars "$env" $((cols - 2)))
+  if _header_anim; then
+    HEADER_ANIM=0
+    printf '\033[?25l'
+    f=0; while [ $f -le ${#TITLE} ]; do printf '\r'; _title_dec $f; sleep 0.012; f=$((f + 1)); done
+    printf '\r%s%s%s%s%*s%s%s%s\n' "$(_title)" "$MU" "$sub" "$N" "$pad" '' "$SO" "$right" "$N"
+    printf '%s●%s %s%s%s\n' "$G" "$N" "$D" "$env" "$N"
+    printf '%s%s%s\n' "$BR" "$LINE" "$N"
+    i=-2; while [ $i -le 15 ]; do printf '\033[3A\r'; _title $i; printf '\033[3B\r'; sleep 0.014; i=$((i + 2)); done
+    printf '\033[3A\r'; _title; printf '\033[3B\r\033[?25h'
+  else
+    printf '%s%s%s%s%*s%s%s%s\n' "$(_title)" "$MU" "$sub" "$N" "$pad" '' "$SO" "$right" "$N"
+    printf '%s●%s %s%s%s\n' "$G" "$N" "$D" "$env" "$N"
+    printf '%s%s%s\n' "$BR" "$LINE" "$N"
+  fi
   local s out="${SRV_ID:+$SRV_ID · }" sep="" list="$SECTIONS"
   [ -n "$CUR_SECTION" ] && list="$CONFIG_SECTIONS"
-  [ -z "$CUR_SECTION" ] && { printf '%s%s%s\n\n' "$D" "$SECTIONS" "$N"; return; }
+  [ -z "$CUR_SECTION" ] && { printf '%s❯%s %s%s%s\n\n' "$Y" "$N" "$MU" "$SECTIONS" "$N"; return; }
   for s in $list; do
-    if [ "$s" = "$CUR_SECTION" ]; then out="$out$sep${N}${Y}${B}$s${N}${D}"
+    if [ "$s" = "$CUR_SECTION" ]; then out="$out$sep${N}${Y}${B}$s${N}${MU}"
     else out="$out$sep$s"; fi
     sep=" · "
   done
-  printf '%s%s%s\n\n' "$D" "$out" "$N"
+  printf '%s❯%s %s%s%s\n\n' "$Y" "$N" "$MU" "$out" "$N"
 }
 
 # menu "pregunta" "Etiqueta|descripción" ...   -> MENU_RESULT (índice desde 0)
@@ -76,12 +127,12 @@ menu() {
 # Usa q, n, w y opts de menu().
 menu_numbers() {
   local i key
-  printf '%s?%s %s%s%s\n' "$G" "$N" "$B" "$q" "$N"
+  printf '%s>_%s %s%s%s\n' "$L" "$N" "$B" "$q" "$N"
   for ((i = 0; i < n; i++)); do
-    printf '  %s%d)%s %s  %s%s%s\n' "$Y" $((i + 1)) "$N" "$(pad "${opts[$i]%%|*}" "$w")" "$D" "${opts[$i]#*|}" "$N"
+    printf '  %s%d)%s %s  %s%s%s\n' "$Y" $((i + 1)) "$N" "$(pad "${opts[$i]%%|*}" "$w")" "$SO" "${opts[$i]#*|}" "$N"
   done
   while :; do
-    printf '%s❯%s Número: ' "$Y" "$N"
+    printf '%s❯%s Número %s›%s ' "$Y" "$N" "$D" "$N"
     readline key
     case "$key" in
       ''|*[!0-9]*) ;;
@@ -98,11 +149,13 @@ menu_arrows() {
   # tiene que ocupar exactamente UNA línea: si alguna se parte en dos, o el menú no cabe
   # a lo alto, el cursor no vuelve al principio y el menú se va repitiendo hacia abajo.
   term_size
-  if [ $((n + 2)) -gt "$TERM_ROWS" ]; then
+  if [ $((n + 4)) -gt "$TERM_ROWS" ]; then
     # No cabe a lo alto: menú con números (no se redibuja, no se puede descuadrar)
     SIMPLE=1 menu "$q" "${opts[@]}"; return
   fi
-  local labels=() descs=() rows0="$TERM_ROWS" cols0="$TERM_COLS" rc
+  # narrow: en una terminal angosta la descripción de la marcada va debajo (un renglón en blanco y el texto);
+  # h = renglones que ocupa el menú
+  local labels=() descs=() rows0="$TERM_ROWS" cols0="$TERM_COLS" rc narrow=0 h
   _menu_start
   _menu_draw
   while :; do
@@ -136,34 +189,46 @@ menu_arrows() {
 _menu_fit() {
   # Recorta etiqueta y descripción para que cada línea quepa en cols-1 caracteres
   local avail=$((TERM_COLS - 1)) lw="$w" dmax
+  narrow=0; [ "$TERM_COLS" -lt 60 ] && narrow=1
+  h=$((n + 2 * narrow))
   # 2 del "❯ " delante + 2 de separación detrás (se imprimen aunque no haya descripción)
   [ $((2 + lw + 2)) -gt "$avail" ] && lw=$((avail - 4))
   [ "$lw" -lt 1 ] && lw=1
   dmax=$((avail - 2 - lw - 2))
   for ((i = 0; i < n; i++)); do
     labels[$i]=$(pad "$(cut_chars "${opts[$i]%%|*}" "$lw")" "$lw")
-    if [ "$dmax" -ge 4 ]; then descs[$i]=$(cut_chars "${opts[$i]#*|}" "$dmax"); else descs[$i]=""; fi
+    if [ "$narrow" = 1 ]; then descs[$i]=$(cut_chars "${opts[$i]#*|}" $((avail - 4)))
+    elif [ "$dmax" -ge 4 ]; then descs[$i]=$(cut_chars "${opts[$i]#*|}" "$dmax"); else descs[$i]=""; fi
   done
 }
 
 _menu_start() {
-  printf '%s?%s %s%s%s  %s↑↓ mover · enter elegir%s\n' "$G" "$N" "$B" "$q" "$N" "$D" "$N"
+  local keys="↑↓ mover · enter elegir"
+  [ $(( ${#q} + ${#keys} + 6 )) -gt "$TERM_COLS" ] && keys="↑↓ · enter"
+  [ $(( ${#q} + ${#keys} + 6 )) -gt "$TERM_COLS" ] && keys=""
+  printf '%s>_%s %s%s%s  %s%s%s\n' "$L" "$N" "$B" "$q" "$N" "$D" "$keys" "$N"
   printf '\033[?25l'
   _menu_fit
   # Reservo las líneas del menú ANTES de dibujar: si el terminal tiene que desplazarse,
   # lo hace ahora, y al redibujar el cursor siempre puede volver al principio del menú
-  for ((i = 0; i < n; i++)); do printf '\n'; done
-  printf '\033[%dA' "$n"
+  for ((i = 0; i < h; i++)); do printf '\n'; done
+  printf '\033[%dA' "$h"
 }
 
 _menu_draw() {
   for ((i = 0; i < n; i++)); do
-    if [ $i -eq $sel ]; then
-      printf '\r\033[2K%s❯ %s%s%s  %s%s%s\n' "$Y" "$B" "${labels[$i]}" "$N" "$G" "${descs[$i]}" "$N"
+    if [ "$narrow" = 1 ]; then
+      if [ $i -eq $sel ]; then printf '\r\033[2K%s❯ %s%s%s\n' "$Y" "$B" "${labels[$i]}" "$N"
+      else printf '\r\033[2K  %s%s%s\n' "$MU" "${labels[$i]}" "$N"; fi
+    elif [ $i -eq $sel ]; then
+      printf '\r\033[2K%s❯ %s%s%s  %s%s%s\n' "$Y" "$B" "${labels[$i]}" "$N" "$L" "${descs[$i]}" "$N"
     else
-      printf '\r\033[2K  %s  %s%s%s\n' "${labels[$i]}" "$D" "${descs[$i]}" "$N"
+      printf '\r\033[2K  %s%s%s  %s%s%s\n' "$MU" "${labels[$i]}" "$N" "$SO" "${descs[$i]}" "$N"
     fi
   done
+  # Angosta: la descripción de la marcada, separada por un renglón en blanco y en gris claro
+  [ "$narrow" = 1 ] && printf '\r\033[2K\n\r\033[2K  %s%s%s\n' "$DESC" "${descs[$sel]}" "$N"
+  return 0
 }
 
 _menu_redraw() {
@@ -172,12 +237,12 @@ _menu_redraw() {
   term_size
   if [ "$TERM_ROWS" != "$rows0" ] || [ "$TERM_COLS" != "$cols0" ]; then
     rows0="$TERM_ROWS"; cols0="$TERM_COLS"
-    if [ $((n + 2)) -gt "$TERM_ROWS" ]; then
+    if [ $((n + 4)) -gt "$TERM_ROWS" ]; then
       printf '\033[H\033[2J\033[?25h'; SIMPLE=1 menu "$q" "${opts[@]}"; return 1
     fi
     printf '\033[H\033[2J'; _menu_start
   else
-    printf '\033[%dA' "$n"
+    printf '\033[%dA' "$h"
   fi
   _menu_draw
 }
@@ -223,9 +288,9 @@ ask() {
     return
   fi
   while :; do
-    if [ -n "$def" ]; then printf '%s?%s %s %s(%s)%s ' "$G" "$N" "$q" "$D" "$def" "$N"
-    elif [ "$blank" = 1 ]; then printf '%s?%s %s %s(vacío = PENDIENTE)%s ' "$G" "$N" "$q" "$D" "$N"
-    else printf '%s?%s %s ' "$G" "$N" "$q"; fi
+    if [ -n "$def" ]; then printf '%s>_%s %s %s(%s) ›%s ' "$L" "$N" "$q" "$D" "$def" "$N"
+    elif [ "$blank" = 1 ]; then printf '%s>_%s %s %s(vacío = PENDIENTE) ›%s ' "$L" "$N" "$q" "$D" "$N"
+    else printf '%s>_%s %s %s›%s ' "$L" "$N" "$q" "$D" "$N"; fi
     readline ans
     ans="${ans#"${ans%%[![:space:]]*}"}"; ans="${ans%"${ans##*[![:space:]]}"}"   # quitar espacios
     [ -z "$ans" ] && ans="$def"
@@ -245,9 +310,12 @@ ask() {
   done
 }
 
-mark() { if [ "$2" = 1 ]; then printf '  %s %s\n' "$OK" "$1"; else printf '  %s %s  %s%s%s\n' "$WARN" "$1" "$D" "$3" "$N"; fi; }
+mark() { if [ "$2" = 1 ]; then printf '  %s %s\n' "$OK" "$1"; else printf '  %s %s  %s%s%s\n' "$WARN" "$1" "$MU" "$3" "$N"; fi; }
 
 pause() { printf '\n%sPulsa Enter para volver al menú%s ' "$D" "$N"; local x; readline x; }
+
+# Cuadro $1 del spinner de puntos (el de orquesta-core).
+spin_frame() { local fr=(⣾ ⣽ ⣻ ⢿ ⡿ ⣟ ⣯ ⣷); printf '%s' "${fr[$(( $1 % 8 ))]}"; }
 
 # Repite un comando hasta que funcione o pase el tiempo, con un aviso que se actualiza.
 #   wait_until SEGUNDOS_MAX CADA "mensaje" comando...
@@ -255,7 +323,7 @@ wait_until() {
   local max="$1" every="$2" msg="$3" t=0; shift 3
   while ! "$@" >/dev/null 2>&1; do
     if [ "$t" -ge "$max" ]; then printf '\r\033[2K'; return 1; fi
-    printf '\r\033[2K  %s %s %s(%s s · Ctrl+C para cancelar)%s' "$WARN" "$msg" "$D" "$t" "$N"
+    printf '\r\033[2K  %s%s%s %s %s(%s s · Ctrl+C para cancelar)%s' "$Y" "$(spin_frame "$t")" "$N" "$msg" "$SO" "$t" "$N"
     sleep "$every"; t=$((t + every))
   done
   [ "$t" -gt 0 ] && printf '\r\033[2K'
@@ -263,3 +331,6 @@ wait_until() {
 }
 
 row() { local v="$2" c="$N"; [ "$v" = PENDIENTE ] && c="$Y"; printf '  %s %s%s%s\n' "$(pad "$1" 24)" "$c" "$v" "$N"; }
+
+# Ancho y raya iniciales (header los recalcula en cada pantalla).
+set_cols

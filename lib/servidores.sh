@@ -21,7 +21,9 @@ show_status() {
         if [ -f "$sp/EN-CLUSTER" ]; then st="$st · cluster $OK"; else st="$st · cluster ${D}–${N}"; all=0; fi
       fi
       if [ "$all" = 1 ]; then printf '  %s ' "$OK"; else printf '  %s ' "$WARN"; fi
-      printf '%s %s %s  %s\n' "$(pad "$id" 10)" "$(pad "$ip" 15)" "$(pad "$t" 10)" "$st"
+      # En una terminal angosta (TERM_COLS, de header) el estado va en su propio renglón
+      if [ "${TERM_COLS:-80}" -lt 64 ]; then printf '%s %s %s\n      %s\n' "$(pad "$id" 10)" "$(pad "$ip" 15)" "$t" "$st"
+      else printf '%s %s %s  %s\n' "$(pad "$id" 10)" "$(pad "$ip" 15)" "$(pad "$t" 10)" "$st"; fi
     done <<EOF
 $info
 EOF

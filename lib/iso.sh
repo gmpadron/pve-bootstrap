@@ -228,7 +228,7 @@ save_rootpw() {
 # Resumen final: ISOs creadas, avisos y siguientes pasos
 isos_summary() {
   local n="$1" fail="$2" done_list="$3" id iso dtxt c t anycert=0 anynode=0
-  printf '\n%s%s%s\n' "$G" "$LINE" "$N"
+  printf '\n%s%s%s\n' "$BR" "$LINE" "$N"
   if [ -n "$done_list" ]; then
     if [ "$n" = 1 ]; then printf '%s%sISO lista.%s\n\n' "$G" "$B" "$N"; else printf '%s%sISOs listas.%s\n\n' "$G" "$B" "$N"; fi
     while IFS='|' read -r id iso dtxt c t; do
